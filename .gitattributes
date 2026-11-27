@@ -1,0 +1,5 @@
+# Keep LF on every platform so gofmt and verification records read repository bytes.
+* text=auto eol=lf
+
+# Signed Git object and OCI test fixtures must preserve exact raw bytes (including intentional CRLF).
+testdata/** -text
