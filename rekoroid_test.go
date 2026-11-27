@@ -1,29 +1,87 @@
-package gitprov
+package provenance
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/github/smimesign/ietf-cms/protocol"
-	"github.com/google/go-cmp/cmp"
-	"github.com/sigstore/rekor/pkg/generated/models"
 )
 
-// TestRekoroidGoldenFidelity is the highest-leverage test of the
-// security-critical port in rekoroid.go. It reproduces gitsign v0.16.0's own
-// TestOID assertion exactly — round-trip the golden tlog.json through the
-// (test-only) ported encode side into CMS attributes, recompute the
-// HashedRekord body from gitsign's recorded real signed commit
-// (message/sig/cert), decode via the production port, and assert the result
-// is byte-identical to the golden LogEntryAnon. A divergence from upstream
-// silently weakens transparency verification, so this must stay green across
-// gitsign bumps (re-vendor testdata + re-audit the port if it changes). No
-// network; fully deterministic.
+type testLogEntryAnon struct {
+	Body           string  `json:"body"`
+	IntegratedTime *int64  `json:"integratedTime"`
+	LogID          *string `json:"logID"`
+	LogIndex       *int64  `json:"logIndex"`
+	Verification   *struct {
+		InclusionProof *struct {
+			Checkpoint *string  `json:"checkpoint"`
+			Hashes     []string `json:"hashes"`
+			LogIndex   *int64   `json:"logIndex"`
+			RootHash   *string  `json:"rootHash"`
+			TreeSize   *int64   `json:"treeSize"`
+		} `json:"inclusionProof"`
+		SignedEntryTimestamp []byte `json:"signedEntryTimestamp"`
+	} `json:"verification"`
+}
+
+func rekorEntryToAnon(e *rekorLogEntry) *testLogEntryAnon {
+	out := &testLogEntryAnon{
+		Body:           base64.StdEncoding.EncodeToString(e.CanonicalizedBody),
+		IntegratedTime: &e.IntegratedTime,
+		LogIndex:       &e.LogIndex,
+	}
+	logID := hex.EncodeToString(e.LogID)
+	out.LogID = &logID
+	out.Verification = &struct {
+		InclusionProof *struct {
+			Checkpoint *string  `json:"checkpoint"`
+			Hashes     []string `json:"hashes"`
+			LogIndex   *int64   `json:"logIndex"`
+			RootHash   *string  `json:"rootHash"`
+			TreeSize   *int64   `json:"treeSize"`
+		} `json:"inclusionProof"`
+		SignedEntryTimestamp []byte `json:"signedEntryTimestamp"`
+	}{
+		SignedEntryTimestamp: append([]byte(nil), e.SignedEntryTimestamp...),
+	}
+	if e.InclusionProof != nil {
+		hashes := make([]string, len(e.InclusionProof.Hashes))
+		for i, h := range e.InclusionProof.Hashes {
+			hashes[i] = hex.EncodeToString(h)
+		}
+		rh := hex.EncodeToString(e.InclusionProof.RootHash)
+		cp := e.InclusionProof.Checkpoint
+		li := e.InclusionProof.LogIndex
+		ts := e.InclusionProof.TreeSize
+		out.Verification.InclusionProof = &struct {
+			Checkpoint *string  `json:"checkpoint"`
+			Hashes     []string `json:"hashes"`
+			LogIndex   *int64   `json:"logIndex"`
+			RootHash   *string  `json:"rootHash"`
+			TreeSize   *int64   `json:"treeSize"`
+		}{
+			Checkpoint: &cp,
+			Hashes:     hashes,
+			LogIndex:   &li,
+			RootHash:   &rh,
+			TreeSize:   &ts,
+		}
+	}
+	return out
+}
+
+// TestRekoroidGoldenFidelity reproduces gitsign v0.16.0's own TestOID
+// assertion: round-trip the golden tlog.json through the CMS attribute
+// encoder, recompute the HashedRekord body from gitsign's recorded real
+// signed commit (message/sig/cert), decode via the production pure-Go
+// decoder + canonicalizer, and assert the result matches the golden
+// LogEntryAnon byte-for-byte.
 func TestRekoroidGoldenFidelity(t *testing.T) {
 	raw, err := os.ReadFile("testdata/gitsign-oid-commit.txt")
 	if err != nil {
@@ -39,38 +97,40 @@ func TestRekoroidGoldenFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse CMS: %v", err)
 	}
-	message, err := si.SignedAttrs.MarshaledForVerification()
+	message, _, err := si.marshaledSignedAttrs()
 	if err != nil {
 		t.Fatalf("marshal signed attrs: %v", err)
 	}
 
-	want := new(models.LogEntryAnon)
+	want := new(testLogEntryAnon)
 	if err := json.Unmarshal(readFixture(t, "gitsign-oid-tlog.json"), want); err != nil {
 		t.Fatal(err)
 	}
-	// Round-trip exactly as gitsign's own TestOID: golden tlog → ported
-	// encode → attrs; the real recorded commit supplies message/sig/cert for
-	// the HashedRekord Body recompute; ported decode must reproduce the
-	// golden byte-for-byte.
-	attrs, err := toAttributes(want)
+	attrs, err := toAttributes(t, want)
 	if err != nil {
-		t.Fatalf("toAttributes (ported, test-only): %v", err)
+		t.Fatalf("toAttributes: %v", err)
 	}
-	got, err := toLogEntry(context.Background(), message, si.Signature, leaf, attrs)
+	gotEntry, err := toLogEntry(context.Background(), message, si.Signature, leaf, attrs)
 	if err != nil {
-		t.Fatalf("toLogEntry (ported): %v", err)
+		t.Fatalf("toLogEntry: %v", err)
 	}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("ported toLogEntry diverged from gitsign golden (-want +got):\n%s", diff)
+	got := rekorEntryToAnon(gotEntry)
+	if !reflect.DeepEqual(want, got) {
+		wantJSON, _ := json.MarshalIndent(want, "", "  ")
+		gotJSON, _ := json.MarshalIndent(got, "", "  ")
+		t.Fatalf("pure-Go toLogEntry diverged from gitsign golden:\nwant:\n%s\ngot:\n%s", wantJSON, gotJSON)
+	}
+	// Also confirm the canonicalized body JSON matches the golden base64 body byte-for-byte.
+	wantBody, err := base64.StdEncoding.DecodeString(want.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(wantBody, gotEntry.CanonicalizedBody) {
+		t.Fatalf("canonicalized body mismatch:\nwant: %s\ngot:  %s", wantBody, gotEntry.CanonicalizedBody)
 	}
 }
 
-// toLogEntry is the intact 1:1 mirror of gitsign v0.16.0
-// internal/rekor/oid.ToLogEntry, kept test-side as the golden-fidelity
-// anchor: production uses its two halves (entryFromAttrs +
-// bindHashedRekordBody) directly, and this mirror proves the halves
-// compose to exactly the upstream shape.
-func toLogEntry(ctx context.Context, message []byte, sig []byte, cert *x509.Certificate, attrs protocol.Attributes) (*models.LogEntryAnon, error) {
+func toLogEntry(ctx context.Context, message []byte, sig []byte, cert *x509.Certificate, attrs []cmsAttribute) (*rekorLogEntry, error) {
 	out, err := entryFromAttrs(attrs)
 	if err != nil {
 		return nil, err
@@ -86,17 +146,14 @@ func toLogEntry(ctx context.Context, message []byte, sig []byte, cert *x509.Cert
 // misread as a corrupt one.
 func TestEntryFromAttrs(t *testing.T) {
 	t.Run("missing attribute fails", func(t *testing.T) {
-		if _, err := entryFromAttrs(protocol.Attributes{}); err == nil ||
+		if _, err := entryFromAttrs(nil); err == nil ||
 			!strings.Contains(err.Error(), "error unmarshalling attribute") {
 			t.Fatalf("entryFromAttrs(empty) = %v, want attribute error", err)
 		}
 	})
 	t.Run("attribute with invalid proto bytes fails", func(t *testing.T) {
-		attr, err := protocol.NewAttribute(oidRekorTransparencyLogEntry, []byte("not a proto"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := entryFromAttrs(protocol.Attributes{attr}); err == nil ||
+		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, []byte("not a proto"))
+		if _, err := entryFromAttrs([]cmsAttribute{attr}); err == nil ||
 			!strings.Contains(err.Error(), "unmarshalling TransparencyLogEntry") {
 			t.Fatalf("entryFromAttrs(bad proto) = %v, want proto error", err)
 		}
@@ -109,34 +166,26 @@ func TestEntryFromAttrs(t *testing.T) {
 func TestUnmarshalAttribute(t *testing.T) {
 	t.Run("missing oid", func(t *testing.T) {
 		var b []byte
-		if err := unmarshalAttribute(protocol.Attributes{}, oidRekorTransparencyLogEntry, &b); err == nil ||
+		if err := unmarshalAttribute(nil, oidRekorTransparencyLogEntry, &b); err == nil ||
 			!strings.Contains(err.Error(), "get oid") {
 			t.Fatalf("unmarshalAttribute(empty) = %v, want get-oid error", err)
 		}
 	})
 	t.Run("wrong ASN.1 type", func(t *testing.T) {
-		attr, err := protocol.NewAttribute(oidRekorTransparencyLogEntry, 42) // INTEGER, not OCTET STRING
-		if err != nil {
-			t.Fatal(err)
-		}
+		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, 42) // INTEGER, not OCTET STRING
 		var b []byte
-		if err := unmarshalAttribute(protocol.Attributes{attr}, oidRekorTransparencyLogEntry, &b); err == nil ||
+		if err := unmarshalAttribute([]cmsAttribute{attr}, oidRekorTransparencyLogEntry, &b); err == nil ||
 			!strings.Contains(err.Error(), "asn1.unmarshal") {
 			t.Fatalf("unmarshalAttribute(INTEGER) = %v, want asn1 error", err)
 		}
 	})
 }
 
-// TestBindHashedRekordBody pins the binding stage in isolation. Rekor's
-// HashedRekord canonicalization VERIFIES the signature over the data
-// hash against the certificate's key — so only a genuinely valid
-// (message, sig, cert) triple produces a body, a mismatched triple
-// fails at canonicalization, and a nil certificate fails at the marshal
-// step, each with its own message.
+// TestBindHashedRekordBody pins the binding stage in isolation.
 func TestBindHashedRekordBody(t *testing.T) {
 	ctx := context.Background()
 	t.Run("nil certificate fails at marshal", func(t *testing.T) {
-		e := &models.LogEntryAnon{}
+		e := &rekorLogEntry{}
 		if err := bindHashedRekordBody(ctx, e, []byte("m"), []byte("s"), nil); err == nil ||
 			!strings.Contains(err.Error(), "error marshalling cert") {
 			t.Fatalf("bindHashedRekordBody(nil cert) = %v, want marshal error", err)
@@ -144,7 +193,7 @@ func TestBindHashedRekordBody(t *testing.T) {
 	})
 	t.Run("mismatched triple fails at canonicalization", func(t *testing.T) {
 		_, leaf := fixtureSigLeaf(t)
-		e := &models.LogEntryAnon{}
+		e := &rekorLogEntry{}
 		if err := bindHashedRekordBody(ctx, e, []byte("m"), []byte("not the signature"), leaf); err == nil ||
 			!strings.Contains(err.Error(), "canonicalizing entry") {
 			t.Fatalf("bindHashedRekordBody(bad triple) = %v, want canonicalize error", err)
@@ -156,16 +205,12 @@ func TestBindHashedRekordBody(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parseSignerInfo: %v", err)
 		}
-		e := &models.LogEntryAnon{}
+		e := &rekorLogEntry{}
 		if err := bindHashedRekordBody(ctx, e, message, siSig, leaf); err != nil {
 			t.Fatalf("bindHashedRekordBody = %v, want nil", err)
 		}
-		body, ok := e.Body.(string)
-		if !ok || body == "" {
-			t.Fatalf("e.Body = %#v, want non-empty base64 string", e.Body)
-		}
-		if _, err := base64.StdEncoding.DecodeString(body); err != nil {
-			t.Fatalf("e.Body is not base64: %v", err)
+		if len(e.CanonicalizedBody) == 0 || !json.Valid(e.CanonicalizedBody) {
+			t.Fatalf("e.CanonicalizedBody = %q, want valid canonical JSON", e.CanonicalizedBody)
 		}
 	})
 }

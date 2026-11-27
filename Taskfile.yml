@@ -11,18 +11,26 @@ tasks:
     cmds:
       - go test -race ./...
 
+  difftest:
+    desc: Run differential property tests against upstream sigstore/cosign/gitsign/jcs reference libraries
+    dir: internal/difftest
+    cmds:
+      - go test -race -count=1 ./...
+
   lint:
     desc: Vet and gofmt check
     cmds:
       - go vet ./...
+      - go -C internal/difftest vet ./...
       - test -z "$(gofmt -l . | tee /dev/stderr)"
 
   tidy:
     desc: Tidy the module graph
     cmds:
       - go mod tidy
+      - go -C internal/difftest mod tidy
 
   vulncheck:
-    desc: Scan the module graph for advisories, judged against vulncheck.exceptions
+    desc: Scan the module graph for advisories (zero exceptions)
     cmds:
       - scripts/vulncheck.sh

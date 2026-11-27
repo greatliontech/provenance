@@ -1,4 +1,4 @@
-package sigstoretest
+package provtest
 
 import (
 	"bytes"
@@ -12,8 +12,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
-	"github.com/greatliontech/gitprov"
-	gitsign "github.com/sigstore/gitsign/pkg/git"
+	"github.com/greatliontech/provenance"
 )
 
 // OpenPGPKey is a key that signs git objects as gpg does for git: a
@@ -45,7 +44,7 @@ func NewOpenPGPKeyWith(t testing.TB, o OpenPGPKeyOptions) *OpenPGPKey {
 	if !o.Created.IsZero() {
 		config.Time = func() time.Time { return o.Created }
 	}
-	e, err := openpgp.NewEntity("sigstoretest", "", "key@sigstoretest.invalid", config)
+	e, err := openpgp.NewEntity("provtest", "", "key@provtest.invalid", config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +120,7 @@ func (k *OpenPGPKey) ReSignWithCriticalNotation(t testing.TB, at time.Time) *Ope
 		sig.FlagSign = id.SelfSignature.FlagSign
 		sig.FlagCertify = id.SelfSignature.FlagCertify
 		sig.IsPrimaryId = id.SelfSignature.IsPrimaryId
-		sig.Notations = []*packet.Notation{{Name: "crit@sigstoretest.invalid", Value: []byte("1"), IsCritical: true, IsHumanReadable: true}}
+		sig.Notations = []*packet.Notation{{Name: "crit@provtest.invalid", Value: []byte("1"), IsCritical: true, IsHumanReadable: true}}
 		if err := sig.SignUserId(name, e.PrimaryKey, e.PrivateKey, k.configAt(at)); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +163,7 @@ func (k *OpenPGPKey) reSign(t testing.TB, at time.Time, lifetime time.Duration) 
 
 func (k *OpenPGPKey) revoke(t testing.TB, at time.Time, reason packet.ReasonForRevocation) *OpenPGPKey {
 	t.Helper()
-	if err := k.entity.RevokeKey(reason, "sigstoretest", &packet.Config{Time: func() time.Time { return at }}); err != nil {
+	if err := k.entity.RevokeKey(reason, "provtest", &packet.Config{Time: func() time.Time { return at }}); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -236,7 +235,7 @@ func (k *OpenPGPKey) WithUnreadableBinding(t testing.TB) string {
 	e := k.entity
 	sk := signingSubkey(e)
 	if sk == nil {
-		t.Fatal("sigstoretest: the key has no signing subkey")
+		t.Fatal("provtest: the key has no signing subkey")
 	}
 	var b bytes.Buffer
 	w, err := armor.Encode(&b, openpgp.PublicKeyType, nil)
@@ -296,7 +295,7 @@ func (k *OpenPGPKey) ThenBarePrimary(t testing.TB, other *OpenPGPKey) string {
 func (k *OpenPGPKey) SubkeyFirst(t testing.TB) string {
 	t.Helper()
 	if len(k.entity.Subkeys) == 0 {
-		t.Fatal("sigstoretest: the key has no subkey")
+		t.Fatal("provtest: the key has no subkey")
 	}
 	var b bytes.Buffer
 	w, err := armor.Encode(&b, openpgp.PublicKeyType, nil)
@@ -322,7 +321,7 @@ func WithBadChecksum(t testing.TB, armored string) string {
 	t.Helper()
 	i := strings.LastIndex(armored, "\n=")
 	if i < 0 || len(armored) < i+6 {
-		t.Fatal("sigstoretest: the armor carries no checksum line")
+		t.Fatal("provtest: the armor carries no checksum line")
 	}
 	return armored[:i+2] + "AAAA" + armored[i+6:]
 }
@@ -373,9 +372,9 @@ func (k *OpenPGPKey) revokeSubkey(t testing.TB, at time.Time, reason packet.Reas
 	t.Helper()
 	sk := signingSubkey(k.entity)
 	if sk == nil {
-		t.Fatal("sigstoretest: the key has no signing subkey")
+		t.Fatal("provtest: the key has no signing subkey")
 	}
-	if err := k.entity.RevokeSubkey(sk, reason, "sigstoretest", &packet.Config{Time: func() time.Time { return at }}); err != nil {
+	if err := k.entity.RevokeSubkey(sk, reason, "provtest", &packet.Config{Time: func() time.Time { return at }}); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -491,7 +490,7 @@ func (k *OpenPGPKey) certifiedBy(t testing.TB, other *OpenPGPKey, patch func(tes
 func patchedAlgorithm(t testing.TB, raw []byte) []byte {
 	t.Helper()
 	if raw[0] != 0xC2 {
-		t.Fatalf("sigstoretest: the packet's header byte is %x, not a new-format signature's", raw[0])
+		t.Fatalf("provtest: the packet's header byte is %x, not a new-format signature's", raw[0])
 	}
 	body := 2
 	switch {
@@ -499,7 +498,7 @@ func patchedAlgorithm(t testing.TB, raw []byte) []byte {
 	case raw[1] < 224:
 		body = 3
 	default:
-		t.Fatalf("sigstoretest: the packet's length byte %x names a length form the helper does not read", raw[1])
+		t.Fatalf("provtest: the packet's length byte %x names a length form the helper does not read", raw[1])
 	}
 	out := append([]byte(nil), raw...)
 	out[body+2] = 100
@@ -653,7 +652,7 @@ func (k *OpenPGPKey) SignatureOver(t testing.TB, payload []byte, o OpenPGPOption
 		config.Time = func() time.Time { return o.SignedAt }
 	}
 	if o.Critical {
-		config.SignatureNotations = []*packet.Notation{{Name: "crit@sigstoretest.invalid", Value: []byte("1"), IsCritical: true, IsHumanReadable: true}}
+		config.SignatureNotations = []*packet.Notation{{Name: "crit@provtest.invalid", Value: []byte("1"), IsCritical: true, IsHumanReadable: true}}
 	}
 	var b bytes.Buffer
 	w, err := armor.Encode(&b, openpgp.SignatureType, o.Headers)
@@ -672,7 +671,7 @@ func (k *OpenPGPKey) SignatureOver(t testing.TB, payload []byte, o OpenPGPOption
 	}
 	var packetBytes bytes.Buffer
 	if err := sign(&packetBytes, k.entity, bytes.NewReader(payload), config); err != nil {
-		t.Fatalf("sigstoretest: sign: %v", err)
+		t.Fatalf("provtest: sign: %v", err)
 	}
 	if o.UnreadableBefore {
 		w.Write(patchedAlgorithm(t, packetBytes.Bytes()))
@@ -686,7 +685,7 @@ func (k *OpenPGPKey) SignatureOver(t testing.TB, payload []byte, o OpenPGPOption
 	}
 	if o.Second != nil {
 		if err := sign(w, o.Second.entity, bytes.NewReader(payload), config); err != nil {
-			t.Fatalf("sigstoretest: sign: %v", err)
+			t.Fatalf("provtest: sign: %v", err)
 		}
 	}
 	if _, err := w.Write(o.Trailing); err != nil {
@@ -704,28 +703,14 @@ func (k *OpenPGPKey) SignatureOver(t testing.TB, payload []byte, o OpenPGPOption
 // over it appended in-body, as git writes a gpg-signed tag.
 func (k *OpenPGPKey) SignedTag(t testing.TB, payload []byte, o OpenPGPOptions) []byte {
 	t.Helper()
-	raw, err := gitsign.JoinTag(&gitsign.TagSig{Payload: payload, InBody: k.SignatureOver(t, payload, o)})
-	if err != nil {
-		t.Fatalf("sigstoretest: join the tag: %v", err)
-	}
-	return raw
+	return JoinTag(payload, k.SignatureOver(t, payload, o))
 }
 
 // SignedCommit is the raw commit object: the payload with the
 // signature over it in the header of the form.
-func (k *OpenPGPKey) SignedCommit(t testing.TB, payload []byte, format gitprov.ObjectFormat, o OpenPGPOptions) []byte {
+func (k *OpenPGPKey) SignedCommit(t testing.TB, payload []byte, format provenance.ObjectFormat, o OpenPGPOptions) []byte {
 	t.Helper()
-	cs := &gitsign.CommitSig{Payload: payload}
-	if format == gitprov.SHA256 {
-		cs.GpgsigSha256 = k.SignatureOver(t, payload, o)
-	} else {
-		cs.Gpgsig = k.SignatureOver(t, payload, o)
-	}
-	raw, err := gitsign.JoinCommit(cs)
-	if err != nil {
-		t.Fatalf("sigstoretest: join the commit: %v", err)
-	}
-	return raw
+	return JoinCommit(payload, CommitHeader{Format: format, Signature: k.SignatureOver(t, payload, o)})
 }
 
 // forcedDetachSign signs with the entity's primary key — or its first
@@ -738,7 +723,7 @@ func forcedDetachSign(subkey bool) func(w io.Writer, e *openpgp.Entity, message 
 		if subkey {
 			sk := signingSubkey(e)
 			if sk == nil {
-				return errors.New("sigstoretest: the key has no signing subkey")
+				return errors.New("provtest: the key has no signing subkey")
 			}
 			pk, priv = sk.PublicKey, sk.PrivateKey
 		}

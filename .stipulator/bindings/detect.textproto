@@ -6,9 +6,9 @@ bindings {
   content_hash: "992b384a7325ccfc93ed4b71179f5c1edae5b0cf70194489026947b84d6bd706"
   source_hash: "e674db6508f1620f7e33d119f2a6ed42b3556700195e050fe7d9e7e812c8cde6"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.HasEmbeddedRekor"
+  symbol: "github.com/greatliontech/provenance.HasEmbeddedRekor"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "157506c1d5903643cfdd6498cb35e7e66cde8a4b6306a1e5f9c169d1f98abd26"
+  shape_hash: "e0bcfe665a0cfe8a7df160f7c62f586fa39af2875ccc13c455183165e7bd5352"
 }
 
 bindings {
@@ -16,29 +16,29 @@ bindings {
   content_hash: "992b384a7325ccfc93ed4b71179f5c1edae5b0cf70194489026947b84d6bd706"
   source_hash: "e674db6508f1620f7e33d119f2a6ed42b3556700195e050fe7d9e7e812c8cde6"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.TestHasEmbeddedRekor"
+  symbol: "github.com/greatliontech/provenance.TestHasEmbeddedRekor"
   role: BINDING_ROLE_TESTS
-  shape_hash: "49f7a646c2f9a0b93ae16cb64afd29c67ef68ab13ed8ff2cbf15a3b364f4f339"
+  shape_hash: "8b0fd21ee557b8295604ba776e5dae6beba77b1365e14fade35d92223a10e335"
 }
 
 bindings {
   requirement_id: "REQ-detect-image-time"
-  content_hash: "3f789f200f42d78bbcd66ec0f030f40b4870dd747cbc33b7cf53befe612c57fd"
-  source_hash: "3967e53b11dcdb4cdb327d9afbb59f1a97340559da130d13f4989e53b7f27d61"
+  content_hash: "48e987f029adc9003015be632212d061398ba92371b2239b0cdbce777bcc7f91"
+  source_hash: "16a4b2c3e23a1373841f198c7b4f9a11391dd67000e6a6e06b192d2757dc6564"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.HasImageTime"
+  symbol: "github.com/greatliontech/provenance.HasImageTime"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "e207d311da1d9fe79e2ff2fc21e9e5e6968c67fc19ee20c27fa360a04bbb1f1f"
+  shape_hash: "b9a68eae67dc22661e70cb83fa88d9058689fcd0956725ec462ba0cc362f76d6"
 }
 
 bindings {
   requirement_id: "REQ-detect-image-time"
-  content_hash: "3f789f200f42d78bbcd66ec0f030f40b4870dd747cbc33b7cf53befe612c57fd"
-  source_hash: "3967e53b11dcdb4cdb327d9afbb59f1a97340559da130d13f4989e53b7f27d61"
+  content_hash: "48e987f029adc9003015be632212d061398ba92371b2239b0cdbce777bcc7f91"
+  source_hash: "16a4b2c3e23a1373841f198c7b4f9a11391dd67000e6a6e06b192d2757dc6564"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.TestHasImageTime"
+  symbol: "github.com/greatliontech/provenance.TestHasImageTime"
   role: BINDING_ROLE_TESTS
-  shape_hash: "09ddfdb6283f545c649180f7b37ae1a71d32358da398e813207ed3607475c766"
+  shape_hash: "2e435d978560ec2962ca11ec488f8cc610912a83f440c57230624daadcd1fe3e"
 }
 
 bindings {
@@ -46,7 +46,7 @@ bindings {
   content_hash: "992b384a7325ccfc93ed4b71179f5c1edae5b0cf70194489026947b84d6bd706"
   source_hash: "e674db6508f1620f7e33d119f2a6ed42b3556700195e050fe7d9e7e812c8cde6"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.TestSigstorePathsRefuseOtherKinds"
+  symbol: "github.com/greatliontech/provenance.TestSigstorePathsRefuseOtherKinds"
   role: BINDING_ROLE_TESTS
-  shape_hash: "5b48d3258d5b163080796086dbf748bba16ff0ca0220d835d3a4d8a5c5364876"
+  shape_hash: "0a95ce4a3841d6bd8362a800d1d9b62a0062a3142257c81ee94c1d80a7a4da6f"
 }

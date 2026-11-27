@@ -1,7 +1,6 @@
-package gitprov
+package provenance
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -9,24 +8,20 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	rekornote "github.com/sigstore/rekor-tiles/v2/pkg/note"
-	"github.com/sigstore/rekor/pkg/util"
-	"github.com/sigstore/sigstore-go/pkg/root"
-	"github.com/sigstore/sigstore/pkg/signature"
-	"github.com/transparency-dev/formats/log"
 	"golang.org/x/mod/sumdb/note"
 )
 
-// checkpointLog is a Rekor log of a fresh key, pinned in a root as a
-// real root keys it.
 type checkpointLog struct {
 	signer crypto.Signer
-	log    *root.TransparencyLog
+	log    *transparencyLog
 	tr     *TrustedRoot
 }
 
@@ -37,17 +32,24 @@ func newCheckpointLog(t *testing.T, key crypto.Signer, baseURL string) *checkpoi
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(spki)
-	l := &root.TransparencyLog{
-		BaseURL: baseURL, ID: sum[:],
-		ValidityPeriodStart: time.Now().Add(-time.Hour), HashFunc: crypto.SHA256,
-		PublicKey: key.Public(), SignatureHashFunc: crypto.SHA256,
+	keyDetails := "PKIX_ECDSA_P256_SHA_256"
+	if _, isEd := key.Public().(ed25519.PublicKey); isEd {
+		keyDetails = "PKIX_ED25519"
 	}
-	logs := map[string]*root.TransparencyLog{hex.EncodeToString(sum[:]): l}
-	tr, err := root.NewTrustedRoot(root.TrustedRootMediaType01, nil, nil, nil, logs)
-	if err != nil {
-		t.Fatal(err)
+	doc := map[string]any{
+		"mediaType": trustedRootMediaType01,
+		"tlogs": []map[string]any{{
+			"baseUrl":       baseURL,
+			"hashAlgorithm": "SHA2_256",
+			"logId":         map[string]any{"keyId": base64.StdEncoding.EncodeToString(sum[:])},
+			"publicKey": map[string]any{
+				"rawBytes":   base64.StdEncoding.EncodeToString(spki),
+				"keyDetails": keyDetails,
+				"validFor":   map[string]any{"start": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
+			},
+		}},
 	}
-	raw, err := tr.MarshalJSON()
+	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,11 @@ func newCheckpointLog(t *testing.T, key crypto.Signer, baseURL string) *checkpoi
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &checkpointLog{signer: key, log: pinned.root.RekorLogs()[hex.EncodeToString(sum[:])], tr: pinned}
+	return &checkpointLog{
+		signer: key,
+		log:    pinned.rekorLogs[hex.EncodeToString(sum[:])],
+		tr:     pinned,
+	}
 }
 
 func ecdsaLog(t *testing.T, baseURL string) *checkpointLog {
@@ -67,35 +73,54 @@ func ecdsaLog(t *testing.T, baseURL string) *checkpointLog {
 	return newCheckpointLog(t, key, baseURL)
 }
 
-// v1 is a checkpoint as Rekor v1 signs it: the origin the host and a
-// tree identifier, the signer named by the host under the SPKI hash
-// key hint.
-func (l *checkpointLog) v1(t *testing.T, size uint64, rootHash []byte) string {
-	t.Helper()
-	sv, err := signature.LoadSignerVerifier(l.signer, crypto.SHA256)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp, err := util.CreateAndSignCheckpoint(context.Background(), "rekor.checkpoint.invalid", 1, size, rootHash, sv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(cp)
+type testNoteSigner struct {
+	name string
+	hint uint32
+	key  crypto.Signer
 }
 
-// v2 is a checkpoint as Rekor v2 signs it: the origin the log's host
-// alone, the signer named by it under the C2SP key hint.
+func (s testNoteSigner) Name() string    { return s.name }
+func (s testNoteSigner) KeyHash() uint32 { return s.hint }
+func (s testNoteSigner) Sign(msg []byte) ([]byte, error) {
+	if _, isEd := s.key.Public().(ed25519.PublicKey); isEd {
+		return s.key.Sign(rand.Reader, msg, crypto.Hash(0))
+	}
+	sum := sha256.Sum256(msg)
+	return s.key.Sign(rand.Reader, sum[:], crypto.SHA256)
+}
+
+func formatCheckpointText(origin string, size uint64, rootHash []byte) string {
+	return fmt.Sprintf("%s\n%d\n%s\n", origin, size, base64.StdEncoding.EncodeToString(rootHash))
+}
+
+func (l *checkpointLog) v1(t *testing.T, size uint64, rootHash []byte) string {
+	t.Helper()
+	const host = "rekor.checkpoint.invalid"
+	origin := fmt.Sprintf("%s - %d", host, 1)
+	ns := testNoteSigner{
+		name: host,
+		hint: rekorV1Hint(l.signer.Public()),
+		key:  l.signer,
+	}
+	signed, err := note.Sign(&note.Note{Text: formatCheckpointText(origin, size, rootHash)}, ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(signed)
+}
+
 func (l *checkpointLog) v2(t *testing.T, origin string, size uint64, rootHash []byte) string {
 	t.Helper()
-	sv, err := signature.LoadSignerVerifier(l.signer, crypto.SHA256)
-	if err != nil {
-		t.Fatal(err)
+	hint, ok := c2spKeyHint(origin, l.signer.Public())
+	if !ok {
+		t.Fatalf("c2spKeyHint(%q, %T) failed", origin, l.signer.Public())
 	}
-	signer, err := rekornote.NewNoteSigner(context.Background(), origin, sv)
-	if err != nil {
-		t.Fatal(err)
+	ns := testNoteSigner{
+		name: origin,
+		hint: hint,
+		key:  l.signer,
 	}
-	signed, err := note.Sign(&note.Note{Text: string(log.Checkpoint{Origin: origin, Size: size, Hash: rootHash}.Marshal())}, signer)
+	signed, err := note.Sign(&note.Note{Text: formatCheckpointText(origin, size, rootHash)}, ns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +144,6 @@ func TestJudgeCheckpoint(t *testing.T) {
 	if err := judgeCheckpoint(l.v2(t, "rekor.checkpoint.invalid", 2, rootHash[:]), rootHash[:], 2, l.log); err != nil {
 		t.Fatalf("a Rekor v2 checkpoint the log signed: %v", err)
 	}
-	// An ed25519 log, the public-good Rekor v2 key kind, under the
-	// C2SP hint.
 	_, edKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -129,15 +152,11 @@ func TestJudgeCheckpoint(t *testing.T) {
 	if err := judgeCheckpoint(ed.v2(t, "rekor.checkpoint.invalid", 2, rootHash[:]), rootHash[:], 2, ed.log); err != nil {
 		t.Fatalf("an ed25519 log's Rekor v2 checkpoint: %v", err)
 	}
-	// A witness co-signature beside the log's is passed over: the
-	// other log's signature line over the same note text, appended.
 	others := other.v1(t, 2, rootHash[:])
 	cosigned := good + others[strings.LastIndex(others, "\n\n")+2:]
 	if err := judgeCheckpoint(cosigned, rootHash[:], 2, l.log); err != nil {
 		t.Fatalf("a co-signed checkpoint: %v", err)
 	}
-	// The log's own signature line, its bytes tampered, is no signature
-	// by the pinned key.
 	sigLine := good[strings.LastIndex(good, "\n\n")+2:]
 	tampered := good[:strings.LastIndex(good, "\n\n")+2] + strings.Replace(sigLine, sigLine[len(sigLine)-6:len(sigLine)-5], "A", 1)
 	if tampered == good {
@@ -165,9 +184,11 @@ func TestJudgeCheckpoint(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
 	}
-	// A root naming the log without a base URL admits no v2 checkpoint.
 	bare := ecdsaLog(t, "")
 	if err := judgeCheckpoint(bare.v2(t, "rekor.checkpoint.invalid", 2, rootHash[:]), rootHash[:], 2, bare.log); err == nil || !strings.Contains(err.Error(), "base URL") {
 		t.Fatalf("a v2 checkpoint under a log with no base URL: %v", err)
+	}
+	if err := judgeCheckpoint(l.v2(t, "rekor.checkpoint.invalid", 2, rootHash[:]), rootHash[:], 2, nil); err == nil || !strings.Contains(err.Error(), "no public key") {
+		t.Fatalf("a v2 checkpoint under a nil log: %v", err)
 	}
 }

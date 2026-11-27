@@ -1,4 +1,4 @@
-package sigstoretest
+package provtest
 
 import (
 	"crypto"
@@ -11,8 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/greatliontech/gitprov"
-	gitsign "github.com/sigstore/gitsign/pkg/git"
+	"github.com/greatliontech/provenance"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -88,7 +87,7 @@ func sshKeyFrom(t testing.TB, priv crypto.PrivateKey) *SSHKey {
 	}
 	as, ok := signer.(ssh.AlgorithmSigner)
 	if !ok {
-		t.Fatalf("sigstoretest: %T is no algorithm signer", signer)
+		t.Fatalf("provtest: %T is no algorithm signer", signer)
 	}
 	return &SSHKey{signer: as, pub: signer.PublicKey()}
 }
@@ -173,7 +172,7 @@ func (k *SSHKey) SignatureOver(t testing.TB, payload []byte, o SSHOptions) []byt
 		}
 		var err error
 		if sig, err = k.signer.SignWithAlgorithm(rand.Reader, blob, algorithm); err != nil {
-			t.Fatalf("sigstoretest: sign: %v", err)
+			t.Fatalf("provtest: sign: %v", err)
 		}
 	}
 	carried := o.CarriedKey
@@ -204,29 +203,15 @@ func (k *SSHKey) SignatureOver(t testing.TB, payload []byte, o SSHOptions) []byt
 // over it appended in-body, as git writes an SSH-signed tag.
 func (k *SSHKey) SignedTag(t testing.TB, payload []byte, o SSHOptions) []byte {
 	t.Helper()
-	raw, err := gitsign.JoinTag(&gitsign.TagSig{Payload: payload, InBody: k.SignatureOver(t, payload, o)})
-	if err != nil {
-		t.Fatalf("sigstoretest: join the tag: %v", err)
-	}
-	return raw
+	return JoinTag(payload, k.SignatureOver(t, payload, o))
 }
 
 // SignedCommit is the raw commit object: the payload with the
 // signature over it in the header of the form — gpgsig for the SHA-1
 // form, gpgsig-sha256 for the SHA-256 one.
-func (k *SSHKey) SignedCommit(t testing.TB, payload []byte, format gitprov.ObjectFormat, o SSHOptions) []byte {
+func (k *SSHKey) SignedCommit(t testing.TB, payload []byte, format provenance.ObjectFormat, o SSHOptions) []byte {
 	t.Helper()
-	cs := &gitsign.CommitSig{Payload: payload}
-	if format == gitprov.SHA256 {
-		cs.GpgsigSha256 = k.SignatureOver(t, payload, o)
-	} else {
-		cs.Gpgsig = k.SignatureOver(t, payload, o)
-	}
-	raw, err := gitsign.JoinCommit(cs)
-	if err != nil {
-		t.Fatalf("sigstoretest: join the commit: %v", err)
-	}
-	return raw
+	return JoinCommit(payload, CommitHeader{Format: format, Signature: k.SignatureOver(t, payload, o)})
 }
 
 // sign is the authenticator's signature over the blob: Ed25519 over

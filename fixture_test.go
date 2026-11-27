@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"crypto/x509"
@@ -57,7 +57,7 @@ func signerOf(t *testing.T, armored []byte) (der []byte, leaf *x509.Certificate)
 	if err != nil {
 		t.Fatalf("signature signer: %v", err)
 	}
-	if leaf, err = si.FindCertificate(certs); err != nil {
+	if leaf, err = si.findCertificate(certs); err != nil {
 		t.Fatalf("signer cert: %v", err)
 	}
 	return der, leaf

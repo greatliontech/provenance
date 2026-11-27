@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Verify dependency graph carries zero SDK bloat
+        shell: bash
+        run: |
+          if grep -E 'sigstore|cosign|gitsign|rekor|go-git|go-openapi|protobuf|aws-sdk|azure-sdk|cloud\.google\.com' go.mod go.sum; then
+            echo "forbidden dependency found in go.mod/go.sum" >&2
+            exit 1
+          fi
+      - run: go vet ./...
+      - name: Verify gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Run test suite with -race (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: go test -race -count=1 ./...
+      - name: Run test suite (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 ./...
+      - name: Property tests with varying seed
+        if: runner.os == 'Linux'
+        run: go test -count=1 ./...
+        env:
+          RAPID_SEED: ${{ github.run_id }}
+          RAPID_CHECKS: "500"
+      - name: Differential property tests against upstream reference libraries
+        if: runner.os == 'Linux'
+        run: go -C internal/difftest test -race -count=1 ./...
+        env:
+          RAPID_SEED: ${{ github.run_id }}
+          RAPID_CHECKS: "200"
+
+  records-and-vulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install stipulator
+        run: GOTOOLCHAIN=auto go install github.com/greatliontech/stipulator/cmd/stipulator@v0.78.0
+      - name: Spec and witness verification
+        run: stipulator check
+      - name: Advisory scan (zero exceptions)
+        run: scripts/vulncheck.sh

@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"bytes"
@@ -38,15 +38,15 @@ func (o Object) validate() error {
 	switch o.Kind {
 	case Commit, Tag:
 	default:
-		return fmt.Errorf("gitprov: unknown object kind %q", o.Kind)
+		return fmt.Errorf("provenance: unknown object kind %q", o.Kind)
 	}
 	switch o.Format {
 	case SHA1, SHA256:
 	default:
-		return fmt.Errorf("gitprov: unknown object format %q", o.Format)
+		return fmt.Errorf("provenance: unknown object format %q", o.Format)
 	}
 	if len(o.Raw) == 0 {
-		return fmt.Errorf("gitprov: empty object")
+		return fmt.Errorf("provenance: empty object")
 	}
 	return nil
 }
@@ -67,26 +67,6 @@ var signatureOpenings = [][]byte{
 	[]byte("-----BEGIN SSH SIGNATURE-----"),
 }
 
-// splitSignature extracts the payload the signature covers and the
-// signature — the armored block as git stores it, its kind not yet
-// read — from the location that signs the form in hand
-// (REQ-verify-signature-extraction, git's hash-function-transition
-// rules): a commit's gpgsig header signs its SHA-1 form and
-// gpgsig-sha256 its SHA-256 form, so the header follows Format; a tag's
-// own-form signature is always the in-body trailer, and its
-// gpgsig/gpgsig-sha256 headers — alternate-form signatures — are never
-// selected. An object with no signature at its form's location is
-// unsigned and fails (REQ-verify-fail-closed).
-//
-// The split is git's own over the raw bytes (REQ-verify-raw-bytes):
-// every payload and signature byte is a byte of the object, in the
-// object's order, and only the signature's own lines are cut out —
-// what git verifies, git's verdict on a commit whose message carries
-// a carriage return or lacks its final newline included. A split
-// that reads lines and rebuilds the payload verifies other bytes
-// than the ones in hand wherever its reading normalizes, and an
-// object differing from the signed one by such bytes, and so by its
-// id, would verify as it.
 func splitSignature(o Object) (payload, sig []byte, err error) {
 	if o.Kind == Tag {
 		return splitTag(o.Raw)
@@ -94,47 +74,43 @@ func splitSignature(o Object) (payload, sig []byte, err error) {
 	return splitCommit(o.Raw, o.Format)
 }
 
-// splitCommit is git's parse_buffer_signed_by_header (git 2.55
-// commit.c) over the raw bytes, line by line through the headers — a
-// line runs to and including its newline, or to the end of the
-// object: the form's signature header opens the signature with its
-// value after the header's space, and each following line opening
-// with a space continues it from after that space; any other header
-// opening with "gpgsig" is left out of the payload with the lines
-// continuing it; the first empty line and everything after it is
-// payload whole, whatever it holds. A second header of the form's
-// name is gathered into the same signature, as git gathers it, and
-// the signature's own rules judge what that holds
-// (REQ-verify-signature-kind): a second block is refused there, a
-// second header carrying only whitespace is not, and git's ssh path
-// verifies both by the first block.
 func splitCommit(raw []byte, format ObjectFormat) (payload, sig []byte, err error) {
+	payload, hdrSigs, err := splitCommitHeaders(raw, format)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range hdrSigs {
+		sig = append(sig, s...)
+	}
+	return payload, sig, nil
+}
+
+func splitCommitHeaders(raw []byte, format ObjectFormat) (payload []byte, sigHeaders [][]byte, err error) {
 	header := []byte(signatureHeaders[format] + " ")
-	var inSignature, other, seen bool
+	var inSignature, other bool
 	for rest := raw; len(rest) > 0; {
 		next := len(rest)
 		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
 			next = i + 1
 		}
 		line := rest[:next]
-		var part []byte
-		signs := false
 		switch {
 		case inSignature && line[0] == ' ':
-			part, signs = line[1:], true
+			sigHeaders[len(sigHeaders)-1] = append(sigHeaders[len(sigHeaders)-1], line[1:]...)
 		case bytes.HasPrefix(line, header):
-			seen = true
-			part, signs = line[len(header):], true
+			sigHeaders = append(sigHeaders, append([]byte(nil), line[len(header):]...))
+			inSignature = true
 			other = false
 		case bytes.HasPrefix(line, []byte("gpgsig")):
+			inSignature = false
 			other = true
 		case other && line[0] != ' ':
 			other = false
-		}
-		if signs {
-			sig = append(sig, part...)
-			inSignature = true
-		} else {
+			if line[0] == '\n' {
+				line, next = rest, len(rest)
+			}
+			payload = append(payload, line...)
+		default:
 			if line[0] == '\n' {
 				line, next = rest, len(rest)
 			}
@@ -145,20 +121,12 @@ func splitCommit(raw []byte, format ObjectFormat) (payload, sig []byte, err erro
 		}
 		rest = rest[next:]
 	}
-	if !seen {
-		return nil, nil, fmt.Errorf("gitprov: commit is not signed (no %s-form signature)", format)
+	if len(sigHeaders) == 0 {
+		return nil, nil, fmt.Errorf("provenance: commit is not signed (no %s-form signature)", format)
 	}
-	return payload, sig, nil
+	return payload, sigHeaders, nil
 }
 
-// splitTag is git's parse_signature (git 2.55 gpg-interface.c) over
-// the raw bytes: the signature opens at the last line opening with a
-// begin marker git knows and runs to the end of the object; the
-// payload is every byte before it, less the signature headers git's
-// remove_signature cuts out — the alternate-form signatures a tag's
-// gpgsig and gpgsig-sha256 headers carry, never selected
-// (REQ-verify-signature-extraction). No line opens a signature:
-// unsigned.
 func splitTag(raw []byte) (payload, sig []byte, err error) {
 	match := len(raw)
 	for i := 0; i < len(raw); {
@@ -176,24 +144,15 @@ func splitTag(raw []byte) (payload, sig []byte, err error) {
 		}
 	}
 	if match == len(raw) {
-		return nil, nil, fmt.Errorf("gitprov: tag is not signed")
+		return nil, nil, fmt.Errorf("provenance: tag is not signed")
 	}
 	payload, err = removeSignatureHeaders(raw[:match])
 	if err != nil {
-		return nil, nil, fmt.Errorf("gitprov: split tag: %w", err)
+		return nil, nil, fmt.Errorf("provenance: split tag: %w", err)
 	}
 	return payload, raw[match:], nil
 }
 
-// removeSignatureHeaders is git's remove_signature (git 2.55
-// commit.c) over the bytes, line by line through the headers: a
-// gpgsig or gpgsig-sha256 header with the lines opening with a space
-// after it is one block; git holds two blocks and cuts each out — a
-// header read while a block is open takes the block's place, the
-// lines read before it left in the payload, and a line opening with
-// "gpgsig" that is neither header leaves the open block open. A third
-// block is written past the two git holds, where its behavior is
-// undefined, and is refused (REQ-verify-raw-bytes).
 func removeSignatureHeaders(buf []byte) ([]byte, error) {
 	type block struct {
 		start, end int
@@ -242,4 +201,140 @@ func removeSignatureHeaders(buf []byte) ([]byte, error) {
 		from = b.end
 	}
 	return append(payload, buf[from:]...), nil
+}
+
+type candidateSignature struct {
+	payload []byte
+	sig     []byte
+	err     error
+}
+
+type armorSpan struct {
+	start int
+	end   int
+	block []byte
+}
+
+func extractArmorSpans(text []byte) (spans []armorSpan, clean bool) {
+	clean = true
+	inBlock := false
+	var closeLine []byte
+	var blockStart int
+	for i := 0; i < len(text); {
+		next := len(text)
+		if j := bytes.IndexByte(text[i:], '\n'); j >= 0 {
+			next = i + j + 1
+		}
+		line := text[i:next]
+		trimmedCR := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+		if !inBlock {
+			if bytes.HasPrefix(trimmedCR, []byte(armorBegin)) && bytes.HasSuffix(trimmedCR, []byte(armorClose)) && len(trimmedCR) > len(armorBegin)+len(armorClose) {
+				label := trimmedCR[len(armorBegin) : len(trimmedCR)-len(armorClose)]
+				closeLine = append(append([]byte(armorEnd), label...), []byte(armorClose)...)
+				inBlock = true
+				blockStart = i
+			} else if len(bytes.Trim(line, asciiSpace)) != 0 {
+				clean = false
+			}
+		} else {
+			if bytes.Equal(trimmedCR, closeLine) {
+				spans = append(spans, armorSpan{
+					start: blockStart,
+					end:   next,
+					block: text[blockStart:next],
+				})
+				inBlock = false
+			} else if bytes.HasPrefix(trimmedCR, []byte(armorBegin)) {
+				clean = false
+			}
+		}
+		i = next
+	}
+	if inBlock {
+		clean = false
+	}
+	return spans, clean
+}
+
+// splitCandidateSignatures extracts all candidate (payload, signature) pairs
+// attached at o's form-specific signature location for existential evaluation
+// (REQ-verify-multi-object).
+func splitCandidateSignatures(o Object) ([]candidateSignature, error) {
+	if o.Kind == Commit {
+		payload, hdrSigs, err := splitCommitHeaders(o.Raw, o.Format)
+		if err != nil {
+			return nil, err
+		}
+		var out []candidateSignature
+		for _, hs := range hdrSigs {
+			if len(bytes.Trim(hs, asciiSpace)) == 0 {
+				continue
+			}
+			spans, clean := extractArmorSpans(hs)
+			if clean && len(spans) >= 2 && spans[0].start == 0 {
+				for _, sp := range spans {
+					out = append(out, candidateSignature{payload: payload, sig: sp.block})
+				}
+			} else {
+				out = append(out, candidateSignature{payload: payload, sig: hs})
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("provenance: commit signature header is empty")
+		}
+		return out, nil
+	}
+
+	lastPayload, lastSig, err := splitTag(o.Raw)
+	if err != nil {
+		return nil, err
+	}
+	// Locate all line-initial signature openings in the tag body (after headers)
+	// and check whether a suffix of 2+ complete armored blocks ends the tag with
+	// only ASCII whitespace between/after them.
+	bodyStart := 0
+	if sep := bytes.Index(o.Raw, []byte("\n\n")); sep >= 0 {
+		bodyStart = sep + 2
+	}
+	var markerStarts []int
+	for i := bodyStart; i < len(o.Raw); {
+		line := o.Raw[i:]
+		for _, opening := range signatureOpenings {
+			if bytes.HasPrefix(line, opening) {
+				markerStarts = append(markerStarts, i)
+				break
+			}
+		}
+		if j := bytes.IndexByte(line, '\n'); j >= 0 {
+			i += j + 1
+		} else {
+			i = len(o.Raw)
+		}
+	}
+	for _, start := range markerStarts {
+		spans, clean := extractArmorSpans(o.Raw[start:])
+		if !clean || len(spans) < 2 {
+			continue
+		}
+		basePayload, err := removeSignatureHeaders(o.Raw[:start])
+		if err != nil {
+			return nil, fmt.Errorf("provenance: split tag: %w", err)
+		}
+		out := make([]candidateSignature, 0, 2*len(spans))
+		for i, sp := range spans {
+			out = append(out, candidateSignature{payload: basePayload, sig: sp.block})
+			if i > 0 {
+				prefixPayload, err := removeSignatureHeaders(o.Raw[:start+sp.start])
+				if err != nil {
+					return nil, fmt.Errorf("provenance: split tag: %w", err)
+				}
+				out = append(out, candidateSignature{payload: prefixPayload, sig: sp.block})
+			}
+		}
+		if spans[len(spans)-1].end != len(o.Raw)-start {
+			out = append(out, candidateSignature{payload: lastPayload, sig: lastSig})
+		}
+		return out, nil
+	}
+	return []candidateSignature{{payload: lastPayload, sig: lastSig}}, nil
 }

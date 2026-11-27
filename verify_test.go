@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
@@ -15,13 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	cms "github.com/github/smimesign/ietf-cms"
-	"github.com/github/smimesign/ietf-cms/protocol"
 	"github.com/greatliontech/stipulator/stipulate/structural"
-	gitsign "github.com/sigstore/gitsign/pkg/git"
-	"github.com/sigstore/rekor/pkg/generated/models"
-	"github.com/sigstore/sigstore-go/pkg/root"
-	"github.com/sigstore/sigstore-go/pkg/testing/ca"
 	"pgregory.net/rapid"
 )
 
@@ -34,48 +29,32 @@ const (
 // payload, the shape gitsign writes into a git signature location.
 func detachedCMS(t *testing.T, payload []byte, chain []*x509.Certificate, signer crypto.Signer) []byte {
 	t.Helper()
-	der, err := cms.SignDetached(payload, chain, signer)
-	if err != nil {
-		t.Fatalf("cms.SignDetached: %v", err)
-	}
+	der := signDetachedCMSDER(t, payload, chain, signer, nil)
 	return pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: der})
 }
 
 func TestVerify(t *testing.T) {
 	ctx := context.Background()
 
-	vs, err := ca.NewVirtualSigstore()
-	if err != nil {
-		t.Fatalf("NewVirtualSigstore: %v", err)
-	}
-	leaf, key, err := vs.GenerateLeafCert(testSubject, testIssuer)
-	if err != nil {
-		t.Fatalf("GenerateLeafCert: %v", err)
-	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		t.Fatalf("leaf key %T is not a crypto.Signer", key)
-	}
-	tr, err := ParseTrustedRoot(virtualTrustedRootBytes(t, vs))
+	vs := newVirtualCA(t)
+	leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
+	tr, err := ParseTrustedRoot(vs.trustedRootBytes(t))
 	if err != nil {
 		t.Fatalf("ParseTrustedRoot: %v", err)
 	}
 	policy := Identity{Issuer: testIssuer, Subject: testSubject}
 
-	wantFP := "sha256:" + hex.EncodeToString(func() []byte { s := sha256.Sum256(leaf.Raw); return s[:] }())
+	sum := sha256.Sum256(leaf.Raw)
+	wantFP := "sha256:" + hex.EncodeToString(sum[:])
 
 	signedCommit := func(t *testing.T, payload []byte, format ObjectFormat) Object {
 		t.Helper()
-		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, signer)
-		cs := &gitsign.CommitSig{Payload: payload}
+		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
+		var raw []byte
 		if format == SHA256 {
-			cs.GpgsigSha256 = sig
+			raw = joinCommitRaw(payload, nil, sig)
 		} else {
-			cs.Gpgsig = sig
-		}
-		raw, err := gitsign.JoinCommit(cs)
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
+			raw = joinCommitRaw(payload, sig, nil)
 		}
 		return Object{Kind: Commit, Format: format, Raw: raw}
 	}
@@ -112,11 +91,8 @@ func TestVerify(t *testing.T) {
 
 	t.Run("happy: annotated tag (in-body), either form", func(t *testing.T) {
 		payload := minimalTagPayload()
-		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, signer)
-		raw, err := gitsign.JoinTag(&gitsign.TagSig{Payload: payload, InBody: sig})
-		if err != nil {
-			t.Fatalf("JoinTag: %v", err)
-		}
+		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
+		raw := joinTagRaw(payload, nil, nil, sig)
 		for _, format := range []ObjectFormat{SHA1, SHA256} {
 			vi, err := Verify(ctx, Object{Kind: Tag, Format: format, Raw: raw}, policy, tr, false)
 			if err != nil {
@@ -129,23 +105,12 @@ func TestVerify(t *testing.T) {
 	})
 
 	t.Run("tag message containing PEM armor still verifies: genuine trailer is last", func(t *testing.T) {
-		// An attacker (or an unlucky release note) can embed a full PEM
-		// block in the tag MESSAGE. The in-body trailer split takes the
-		// LAST block, and the genuine signature is always appended after
-		// the message — so the decoy rides inside the signed payload and
-		// verification still succeeds over exactly what was signed. A
-		// decoy can displace nothing: were it selected, it would have to
-		// verify as a signature over the remaining bytes against the
-		// pinned Fulcio root.
 		decoy := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: []byte("decoy, not a signature")})
 		payload := append([]byte{}, minimalTagPayload()...)
 		payload = append(payload, decoy...)
 		payload = append(payload, []byte("trailing release notes\n")...)
-		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, signer)
-		raw, err := gitsign.JoinTag(&gitsign.TagSig{Payload: payload, InBody: sig})
-		if err != nil {
-			t.Fatalf("JoinTag: %v", err)
-		}
+		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
+		raw := joinTagRaw(payload, nil, nil, sig)
 		vi, err := Verify(ctx, Object{Kind: Tag, Format: SHA1, Raw: raw}, policy, tr, false)
 		if err != nil {
 			t.Fatalf("Verify(tag with PEM decoy in message) = %v, want nil", err)
@@ -172,9 +137,6 @@ func TestVerify(t *testing.T) {
 
 	t.Run("nil or zero-value trusted root fails closed, never panics", func(t *testing.T) {
 		obj := signedCommit(t, minimalCommitPayload(), SHA1)
-		// The zero value is constructible by any caller (unexported
-		// fields cannot prevent &TrustedRoot{}); a signed object used to
-		// drive it into a nil-pointer panic inside fulcioPools.
 		for name, badRoot := range map[string]*TrustedRoot{"nil": nil, "zero-value": {}} {
 			if _, err := Verify(ctx, obj, policy, badRoot, false); err == nil ||
 				!strings.Contains(err.Error(), "uninitialized trusted root") {
@@ -202,12 +164,9 @@ func TestVerify(t *testing.T) {
 
 	t.Run("fail-closed: tampered payload", func(t *testing.T) {
 		good := minimalCommitPayload()
-		sig := detachedCMS(t, good, []*x509.Certificate{leaf}, signer)
+		sig := detachedCMS(t, good, []*x509.Certificate{leaf}, key)
 		tampered := bytes.Replace(good, []byte("fixture commit"), []byte("ATTACKER commit"), 1)
-		raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: tampered, Gpgsig: sig})
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
-		}
+		raw := joinCommitRaw(tampered, sig, nil)
 		if _, err := Verify(ctx, Object{Kind: Commit, Format: SHA1, Raw: raw}, policy, tr, false); err == nil ||
 			!strings.Contains(err.Error(), "certificate chain") {
 			t.Fatalf("Verify = %v, want detached-verify failure on tampered payload", err)
@@ -215,22 +174,11 @@ func TestVerify(t *testing.T) {
 	})
 
 	t.Run("fail-closed: untrusted signer (different CA)", func(t *testing.T) {
-		other, err := ca.NewVirtualSigstore()
-		if err != nil {
-			t.Fatalf("NewVirtualSigstore(other): %v", err)
-		}
-		oLeaf, oKey, err := other.GenerateLeafCert(testSubject, testIssuer)
-		if err != nil {
-			t.Fatalf("GenerateLeafCert(other): %v", err)
-		}
+		other := newVirtualCA(t)
+		oLeaf, oKey := other.generateLeafCert(t, testSubject, testIssuer)
 		payload := minimalCommitPayload()
-		sig := detachedCMS(t, payload, []*x509.Certificate{oLeaf}, oKey.(crypto.Signer))
-		raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: payload, Gpgsig: sig})
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
-		}
-		// Verified against the *original* trusted root: the chain must
-		// fail.
+		sig := detachedCMS(t, payload, []*x509.Certificate{oLeaf}, oKey)
+		raw := joinCommitRaw(payload, sig, nil)
 		if _, err := Verify(ctx, Object{Kind: Commit, Format: SHA1, Raw: raw}, policy, tr, false); err == nil ||
 			!strings.Contains(err.Error(), "certificate chain") {
 			t.Fatalf("Verify = %v, want untrusted-chain failure", err)
@@ -238,12 +186,12 @@ func TestVerify(t *testing.T) {
 	})
 
 	t.Run("fail-closed: trusted root without Fulcio CAs", func(t *testing.T) {
-		empty, err := root.NewTrustedRoot(root.TrustedRootMediaType01, nil, nil, nil, nil)
+		empty, err := ParseTrustedRoot([]byte(`{"mediaType":"` + trustedRootMediaType01 + `"}`))
 		if err != nil {
-			t.Fatalf("root.NewTrustedRoot(empty): %v", err)
+			t.Fatalf("ParseTrustedRoot(empty): %v", err)
 		}
 		obj := signedCommit(t, minimalCommitPayload(), SHA1)
-		if _, err := Verify(ctx, obj, policy, &TrustedRoot{root: empty, digest: "sha256:empty"}, false); err == nil ||
+		if _, err := Verify(ctx, obj, policy, empty, false); err == nil ||
 			!strings.Contains(err.Error(), "no Fulcio certificate authorities") {
 			t.Fatalf("Verify(no-CA root) = %v, want no-Fulcio-CA error", err)
 		}
@@ -285,31 +233,38 @@ func TestVerify_EmbeddedFixture(t *testing.T) {
 }
 
 // TestSetRekor pins the guard against a transparency entry missing its
-// log coordinates: the fields are copied only when both are present,
-// and a partial entry is an error, never a zero-valued identity field.
+// log coordinates: the fields are copied only when both are valid,
+// and a partial or nil entry is an error, never a zero-valued identity field.
 func TestSetRekor(t *testing.T) {
 	idx, ts := int64(5), int64(1700000001)
-	t.Run("nil logIndex fails", func(t *testing.T) {
+	t.Run("nil entry fails", func(t *testing.T) {
 		vi := &VerifiedIdentity{}
-		if err := setRekor(vi, &models.LogEntryAnon{IntegratedTime: &ts}); err == nil ||
+		if err := setRekor(vi, nil); err == nil ||
+			!strings.Contains(err.Error(), "missing logIndex/integratedTime") {
+			t.Fatalf("setRekor(nil) = %v, want missing-fields error", err)
+		}
+	})
+	t.Run("negative logIndex fails", func(t *testing.T) {
+		vi := &VerifiedIdentity{}
+		if err := setRekor(vi, &rekorLogEntry{LogIndex: -1, IntegratedTime: ts}); err == nil ||
 			!strings.Contains(err.Error(), "missing logIndex/integratedTime") {
 			t.Fatalf("setRekor = %v, want missing-fields error", err)
 		}
 	})
-	t.Run("nil integratedTime fails", func(t *testing.T) {
+	t.Run("non-positive integratedTime fails", func(t *testing.T) {
 		vi := &VerifiedIdentity{}
-		if err := setRekor(vi, &models.LogEntryAnon{LogIndex: &idx}); err == nil ||
+		if err := setRekor(vi, &rekorLogEntry{LogIndex: idx, IntegratedTime: 0}); err == nil ||
 			!strings.Contains(err.Error(), "missing logIndex/integratedTime") {
 			t.Fatalf("setRekor = %v, want missing-fields error", err)
 		}
 	})
-	t.Run("copies both coordinates", func(t *testing.T) {
+	t.Run("copies both coordinates including zero logIndex", func(t *testing.T) {
 		vi := &VerifiedIdentity{}
-		if err := setRekor(vi, &models.LogEntryAnon{LogIndex: &idx, IntegratedTime: &ts}); err != nil {
+		if err := setRekor(vi, &rekorLogEntry{LogIndex: 0, IntegratedTime: ts}); err != nil {
 			t.Fatalf("setRekor = %v, want nil", err)
 		}
-		if vi.RekorLogIndex != idx || vi.RekorIntegratedTime != ts {
-			t.Fatalf("rekor = (%d,%d), want (%d,%d)", vi.RekorLogIndex, vi.RekorIntegratedTime, idx, ts)
+		if vi.RekorLogIndex != 0 || vi.RekorIntegratedTime != ts {
+			t.Fatalf("rekor = (%d,%d), want (0,%d)", vi.RekorLogIndex, vi.RekorIntegratedTime, ts)
 		}
 	})
 }
@@ -345,11 +300,8 @@ func TestParseCMS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// asn1.Marshal writes RawValue fields verbatim (the struct's
-		// explicit-tag annotation applies only on parse), so the [0]
-		// wrapper is built by hand.
-		der, err := asn1.Marshal(protocol.ContentInfo{
-			ContentType: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}, // id-data, not id-signedData
+		der, err := asn1.Marshal(cmsContentInfo{
+			ContentType: oidData,
 			Content:     asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner},
 		})
 		if err != nil {
@@ -361,21 +313,36 @@ func TestParseCMS(t *testing.T) {
 		}
 	})
 	t.Run("signed-data without signers fails", func(t *testing.T) {
-		eci, err := protocol.NewDataEncapsulatedContentInfo([]byte("payload"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sd, err := protocol.NewSignedData(eci)
-		if err != nil {
-			t.Fatal(err)
-		}
-		der, err := sd.ContentInfoDER()
-		if err != nil {
-			t.Fatal(err)
-		}
+		sha256Alg := pkix.AlgorithmIdentifier{Algorithm: oidDigestSHA256, Parameters: asn1.NullRawValue}
+		der := encodeSignedDataDER(t, &cmsSignedData{
+			Version: 1,
+			DigestAlgorithms: asn1.RawValue{
+				Class:      asn1.ClassUniversal,
+				Tag:        asn1.TagSet,
+				IsCompound: true,
+				Bytes:      mustMarshalASN1(t, sha256Alg),
+			},
+			EncapContentInfo: cmsEncapsulatedContentInfo{EContentType: oidData},
+		})
 		if _, err := parseCMS(der); err == nil ||
 			!strings.Contains(err.Error(), "no signers") {
 			t.Fatalf("parseCMS(no signers) = %v, want no-signers error", err)
+		}
+	})
+	t.Run("empty certificates field fails closed in verifyCMS", func(t *testing.T) {
+		vs := newVirtualCA(t)
+		leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
+		payload := []byte("payload")
+		validDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, nil)
+		sd, err := parseSignedData(validDER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sd.Certificates = asn1.RawValue{}
+		strippedDER := encodeSignedDataDER(t, sd)
+		if _, _, _, err := verifyCMS(strippedDER, payload, true, oidData, nil); err == nil ||
+			!strings.Contains(err.Error(), "no certificates in CMS signature") {
+			t.Fatalf("verifyCMS(empty certificates) = %v, want no-certificates error", err)
 		}
 	})
 }
@@ -424,16 +391,13 @@ func TestOfflineRekorVerify(t *testing.T) {
 		if err != nil {
 			t.Fatalf("offlineRekorVerify = %v, want nil", err)
 		}
-		if e.LogIndex == nil || *e.LogIndex != fixtureLogIdx {
-			t.Fatalf("logIndex = %v, want %d", e.LogIndex, fixtureLogIdx)
+		if e.LogIndex != fixtureLogIdx {
+			t.Fatalf("logIndex = %d, want %d", e.LogIndex, fixtureLogIdx)
 		}
 	})
 	t.Run("fail-closed: a different trusted root's log keys reject the proof", func(t *testing.T) {
-		vs, err := ca.NewVirtualSigstore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wrongTr, err := ParseTrustedRoot(virtualTrustedRootBytes(t, vs))
+		vs := newVirtualCA(t)
+		wrongTr, err := ParseTrustedRoot(vs.trustedRootBytes(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -450,26 +414,12 @@ func TestOfflineRekorVerify(t *testing.T) {
 	})
 
 	t.Run("fail-closed: a genuine embedded entry does not cover a tampered signature", func(t *testing.T) {
-		// THE binding property. The fixture's embedded entry is a real,
-		// SET-signed, inclusion-proven Rekor entry — for the original
-		// signature. Tampering one byte of the SignerInfo signature while
-		// keeping that genuine entry must fail: were the recomputed-body
-		// binding dropped, the attacker-supplied entry body would verify
-		// against the pinned log on its own and lend transparency to a
-		// signature the log never saw.
-		ci, err := protocol.ParseContentInfo(sig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sd, err := ci.SignedDataContent()
+		sd, err := parseSignedData(sig)
 		if err != nil {
 			t.Fatal(err)
 		}
 		sd.SignerInfos[0].Signature[0] ^= 0x01
-		tampered, err := sd.ContentInfoDER()
-		if err != nil {
-			t.Fatal(err)
-		}
+		tampered := encodeSignedDataDER(t, sd)
 		if _, err := offlineRekorVerify(ctx, tampered, leaf, fixtureTr); err == nil ||
 			!strings.Contains(err.Error(), "canonicalizing entry") {
 			t.Fatalf("offlineRekorVerify(tampered sig, genuine entry) = %v, want binding failure", err)
@@ -477,41 +427,13 @@ func TestOfflineRekorVerify(t *testing.T) {
 	})
 
 	t.Run("fail-closed: transparency cannot be transplanted onto a different signature", func(t *testing.T) {
-		// The other arm of the binding: a signature that is VALID — but
-		// for a different message and key — carrying the fixture's
-		// genuine, SET-signed, inclusion-proven entry. Canonicalization
-		// succeeds (the triple is self-consistent), so the recomputed
-		// body diverges from the logged one and the proof must fail at
-		// the inclusion stage: an attacker cannot borrow a real log
-		// entry to lend transparency to a signature the log never saw.
-		vs, err := ca.NewVirtualSigstore()
+		vs := newVirtualCA(t)
+		vLeaf, vKey := vs.generateLeafCert(t, testSubject, testIssuer)
+		fixSD, err := parseSignedData(sig)
 		if err != nil {
 			t.Fatal(err)
 		}
-		vLeaf, vKey, err := vs.GenerateLeafCert(testSubject, testIssuer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ownSig := detachedCMS(t, minimalCommitPayload(), []*x509.Certificate{vLeaf}, vKey.(crypto.Signer))
-		ownBlk, _ := pem.Decode(ownSig)
-		ownCI, err := protocol.ParseContentInfo(ownBlk.Bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ownSD, err := ownCI.SignedDataContent()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		fixCI, err := protocol.ParseContentInfo(sig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fixSD, err := fixCI.SignedDataContent()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var tlogAttr *protocol.Attribute
+		var tlogAttr *cmsAttribute
 		for i, a := range fixSD.SignerInfos[0].UnsignedAttrs {
 			if a.Type.Equal(oidRekorTransparencyLogEntry) {
 				tlogAttr = &fixSD.SignerInfos[0].UnsignedAttrs[i]
@@ -521,11 +443,7 @@ func TestOfflineRekorVerify(t *testing.T) {
 		if tlogAttr == nil {
 			t.Fatal("fixture carries no embedded tlog attribute")
 		}
-		ownSD.SignerInfos[0].UnsignedAttrs = append(ownSD.SignerInfos[0].UnsignedAttrs, *tlogAttr)
-		transplanted, err := ownSD.ContentInfoDER()
-		if err != nil {
-			t.Fatal(err)
-		}
+		transplanted := signDetachedCMSDER(t, minimalCommitPayload(), []*x509.Certificate{vLeaf}, vKey, []cmsAttribute{*tlogAttr})
 
 		_, err = offlineRekorVerify(ctx, transplanted, vLeaf, fixtureTr)
 		if err == nil {
@@ -544,37 +462,23 @@ func TestOfflineRekorVerify(t *testing.T) {
 // single-byte flip, truncation, or insertion anywhere in the raw bytes,
 // Verify either fails with an error and no identity, or — when the
 // corruption is semantically neutral (e.g. inside tolerated PEM slack)
-// — succeeds with the exact identity of the uncorrupted object. There
-// is no third outcome: no partial success, and no corruption that mints
-// a different verified identity.
+// — succeeds with the exact identity of the uncorrupted object.
 func TestVerifyFailsClosedUnderCorruption(t *testing.T) {
 	ctx := context.Background()
 	fixtureRaw, fixtureTr := loadEmbeddedFixture(t)
 
-	vs, err := ca.NewVirtualSigstore()
-	if err != nil {
-		t.Fatalf("NewVirtualSigstore: %v", err)
-	}
-	leaf, key, err := vs.GenerateLeafCert(testSubject, testIssuer)
-	if err != nil {
-		t.Fatalf("GenerateLeafCert: %v", err)
-	}
-	vsTr, err := ParseTrustedRoot(virtualTrustedRootBytes(t, vs))
+	vs := newVirtualCA(t)
+	leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
+	vsTr, err := ParseTrustedRoot(vs.trustedRootBytes(t))
 	if err != nil {
 		t.Fatalf("ParseTrustedRoot: %v", err)
 	}
 	commitPayload := minimalCommitPayload()
-	commitSig := detachedCMS(t, commitPayload, []*x509.Certificate{leaf}, key.(crypto.Signer))
-	sha256Commit, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: commitPayload, GpgsigSha256: commitSig})
-	if err != nil {
-		t.Fatalf("JoinCommit: %v", err)
-	}
+	commitSig := detachedCMS(t, commitPayload, []*x509.Certificate{leaf}, key)
+	sha256Commit := joinCommitRaw(commitPayload, nil, commitSig)
 	tagPayload := minimalTagPayload()
-	tagSig := detachedCMS(t, tagPayload, []*x509.Certificate{leaf}, key.(crypto.Signer))
-	signedTag, err := gitsign.JoinTag(&gitsign.TagSig{Payload: tagPayload, InBody: tagSig})
-	if err != nil {
-		t.Fatalf("JoinTag: %v", err)
-	}
+	tagSig := detachedCMS(t, tagPayload, []*x509.Certificate{leaf}, key)
+	signedTag := joinTagRaw(tagPayload, nil, nil, tagSig)
 
 	shapes := []struct {
 		name     string
@@ -586,7 +490,7 @@ func TestVerifyFailsClosedUnderCorruption(t *testing.T) {
 		{"certificate-only sha256-form commit", Object{Commit, SHA256, sha256Commit}, vsTr, false},
 		{"in-body signed tag", Object{Tag, SHA1, signedTag}, vsTr, false},
 	}
-	policy := Identity{Issuer: fixtureIssuer, Subject: fixtureSubject} // fixture identity == virtual identity
+	policy := Identity{Issuer: fixtureIssuer, Subject: fixtureSubject}
 	genuine := make([]VerifiedIdentity, len(shapes))
 	for i, s := range shapes {
 		vi, err := Verify(ctx, s.obj, policy, s.tr, s.requireT)
@@ -602,19 +506,19 @@ func TestVerifyFailsClosedUnderCorruption(t *testing.T) {
 		pos := rapid.IntRange(0, len(raw)-1).Draw(rt, "pos")
 		corrupted := make([]byte, 0, len(raw)+1)
 		switch rapid.IntRange(0, 2).Draw(rt, "op") {
-		case 0: // flip the byte to a different value
+		case 0:
 			corrupted = append(corrupted, raw...)
 			b := rapid.Byte().Draw(rt, "byte")
 			if b == corrupted[pos] {
 				b ^= 0xff
 			}
 			corrupted[pos] = b
-		case 1: // truncate at pos (never empty: pos >= 1 branch below)
+		case 1:
 			if pos == 0 {
 				pos = 1
 			}
 			corrupted = append(corrupted, raw[:pos]...)
-		default: // insert a byte at pos
+		default:
 			corrupted = append(corrupted, raw[:pos]...)
 			corrupted = append(corrupted, rapid.Byte().Draw(rt, "ins"))
 			corrupted = append(corrupted, raw[pos:]...)
@@ -632,10 +536,7 @@ func TestVerifyFailsClosedUnderCorruption(t *testing.T) {
 // TestVerifyEmbeddedFixtureUsesNoNetwork witnesses REQ-verify-offline
 // over the full real-bytes path: with the process-default HTTP
 // transport replaced by one that fails every request, the complete
-// transparency-required verification still succeeds. Guards the
-// default-client escape hatch the upstream gitsign/cosign stack uses
-// for its online fallbacks; the structural half of the claim — no
-// client construction anywhere in the package — is the attested part.
+// transparency-required verification still succeeds.
 func TestVerifyEmbeddedFixtureUsesNoNetwork(t *testing.T) {
 	raw, tr := loadEmbeddedFixture(t)
 	prev := http.DefaultTransport
@@ -653,52 +554,42 @@ func TestVerifyEmbeddedFixtureUsesNoNetwork(t *testing.T) {
 }
 
 // TestProductionImportsCarryNoNetworkCapability proves the structural
-// half of REQ-verify-offline at the direct-import altitude: production
-// code imports exactly the enumerated surface — no net, no net/http, no
-// sigstore service client (rekor/pkg/client, gitsign/pkg/rekor,
-// sigstore/pkg/tuf) can be referenced directly without failing this
-// analyzer. Allowlisted packages (cosign, gitsign) do transitively
-// carry network stacks; that this library only ever drives their
-// offline entry points is the runtime half, witnessed by
-// TestVerifyEmbeddedFixtureUsesNoNetwork.
+// half of REQ-verify-offline: production code imports only pure
+// cryptographic, encoding, glob, and signed-note packages — no net,
+// no net/http, and no transitive network client stack anywhere in the
+// module graph.
 func TestProductionImportsCarryNoNetworkCapability(t *testing.T) {
-	structural.ImportAllowlist(t, "github.com/greatliontech/gitprov", map[string]structural.ImportRule{
-		"github.com/greatliontech/gitprov": {
+	structural.ImportAllowlist(t, "github.com/greatliontech/provenance", map[string]structural.ImportRule{
+		"github.com/greatliontech/provenance": {
+			Internal: []string{
+				"github.com/greatliontech/provenance/internal/jcs",
+			},
 			ThirdParty: []string{
-				"github.com/github/smimesign/ietf-cms/protocol",
-				"github.com/go-openapi/strfmt",
-				"github.com/greatliontech/glob",
 				"github.com/ProtonMail/go-crypto/openpgp",
 				"github.com/ProtonMail/go-crypto/openpgp/armor",
 				"github.com/ProtonMail/go-crypto/openpgp/errors",
 				"github.com/ProtonMail/go-crypto/openpgp/packet",
+				"github.com/greatliontech/glob",
 				"golang.org/x/crypto/ssh",
-				"github.com/go-openapi/swag/conv",
-				"github.com/sigstore/cosign/v3/pkg/cosign",
-				"github.com/sigstore/cosign/v3/pkg/cosign/bundle",
-				"github.com/sigstore/fulcio/pkg/certificate",
-				"github.com/sigstore/gitsign/pkg/git",
-				"github.com/sigstore/protobuf-specs/gen/pb-go/rekor/v1",
-				"github.com/sigstore/rekor/pkg/generated/models",
-				"github.com/sigstore/rekor-tiles/v2/pkg/note",
-				"github.com/transparency-dev/formats/log",
 				"golang.org/x/mod/sumdb/note",
-				"github.com/sigstore/rekor/pkg/types",
-				"github.com/sigstore/rekor/pkg/types/hashedrekord/v0.0.1",
-				"github.com/sigstore/sigstore-go/pkg/bundle",
-				"github.com/sigstore/sigstore-go/pkg/root",
-				"github.com/sigstore/sigstore-go/pkg/tlog",
-				"github.com/sigstore/sigstore-go/pkg/verify",
-				"github.com/sigstore/sigstore/pkg/cryptoutils",
-				"github.com/sigstore/sigstore/pkg/signature",
-				"github.com/sigstore/sigstore/pkg/signature/payload",
-				"google.golang.org/protobuf/proto",
 			},
 			RestrictStandardLibrary: true,
 			StandardLibrary: []string{
-				"bytes", "context", "crypto", "crypto/rsa", "crypto/sha256", "crypto/sha512", "crypto/x509",
-				"encoding/asn1", "encoding/base64", "encoding/binary", "encoding/hex", "encoding/json", "encoding/pem",
-				"errors", "fmt", "hash", "io", "net/url", "os", "regexp", "strconv", "strings", "time", "unicode", "unicode/utf8",
+				"bytes", "context", "crypto", "crypto/ecdsa", "crypto/ed25519", "crypto/elliptic",
+				"crypto/rsa", "crypto/sha256", "crypto/sha512", "crypto/subtle", "crypto/x509",
+				"crypto/x509/pkix", "encoding/asn1", "encoding/base64", "encoding/binary",
+				"encoding/hex", "encoding/json", "encoding/pem", "errors", "fmt", "hash", "io",
+				"math", "math/big", "math/bits", "net/url", "os", "regexp", "slices", "strconv",
+				"strings", "time", "unicode", "unicode/utf8",
+			},
+		},
+	})
+	structural.ImportAllowlist(t, "github.com/greatliontech/provenance/internal/jcs", map[string]structural.ImportRule{
+		"github.com/greatliontech/provenance/internal/jcs": {
+			RestrictStandardLibrary: true,
+			StandardLibrary: []string{
+				"bytes", "encoding/json", "errors", "fmt", "io", "math", "slices",
+				"strconv", "strings", "unicode/utf16", "unicode/utf8",
 			},
 		},
 	})
@@ -714,9 +605,7 @@ func (g networkGuard) RoundTrip(r *http.Request) (*http.Response, error) {
 // TestVerify_OnlineModeFixtureFailsClosed is the real-bytes proof of the
 // embedded-only stance: a genuine gitsign default-online-mode commit (no
 // embedded proof) is unverifiable with transparency required and MUST
-// fail closed — even though the commit IS in Rekor and its signature is
-// valid (gitsign verify confirmed identity + tlog index 1566725997).
-// There is no network recovery.
+// fail closed.
 func TestVerify_OnlineModeFixtureFailsClosed(t *testing.T) {
 	raw, err := os.ReadFile("testdata/gitsign-online-fixture-commit.txt")
 	if err != nil {
@@ -732,7 +621,7 @@ func TestVerify_OnlineModeFixtureFailsClosed(t *testing.T) {
 		t.Fatal("HasEmbeddedRekor = true, want false for a default-online-mode commit")
 	}
 
-	_, tr := loadEmbeddedFixture(t) // any pinned root; verification never reaches log matching
+	_, tr := loadEmbeddedFixture(t)
 	if _, err := Verify(context.Background(), obj,
 		Identity{Issuer: fixtureIssuer, Subject: fixtureSubject}, tr, true); err == nil {
 		t.Fatal("Verify(online-mode, transparency) = nil, want fail-closed error")

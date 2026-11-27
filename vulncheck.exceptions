@@ -1,4 +1,0 @@
-# Standing exceptions for the vulnerability check, judged by
-# internal/vulnexcept: `<id> until <YYYY-MM-DD> <reason>`. An
-# expired exception, or one whose advisory the scan no longer reports,
-# fails the check.

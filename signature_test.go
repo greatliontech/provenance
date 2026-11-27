@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"context"
@@ -6,35 +6,19 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	gitsign "github.com/sigstore/gitsign/pkg/git"
-	"github.com/sigstore/sigstore-go/pkg/testing/ca"
 )
 
-// commitSignedWith joins a commit payload with the signature bytes as
-// its SHA-1-form signature, whatever the bytes are: the tests hand it
-// blocks of every label and shapes that are no block.
 func commitSignedWith(t *testing.T, sig []byte) Object {
 	t.Helper()
-	raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: minimalCommitPayload(), Gpgsig: sig})
-	if err != nil {
-		t.Fatalf("JoinCommit: %v", err)
-	}
-	return Object{Kind: Commit, Format: SHA1, Raw: raw}
+	return Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(minimalCommitPayload(), sig, nil)}
 }
 
 func block(label string, body []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: label, Bytes: body})
 }
 
-// pgpArmor is the ASCII armor OpenPGP writes: armor headers, a blank
-// line, the body, a checksum line, which no PEM decoder reads.
 const pgpArmor = "-----BEGIN PGP SIGNATURE-----\nVersion: test\n\nQUJD\n=abcd\n-----END PGP SIGNATURE-----\n"
 
-// The header line's label selects the kind and nothing but the frame
-// is read (REQ-verify-signature-kind): the body under the label does
-// not decide, and the signature is exactly one block beginning at its
-// first byte.
 func TestSignatureKindOf(t *testing.T) {
 	der, _ := fixtureSigLeaf(t)
 	sigstore := block(sigstoreLabel, der)
@@ -52,6 +36,7 @@ func TestSignatureKindOf(t *testing.T) {
 		{name: "whitespace after the footer is the block's", sig: append(append([]byte(nil), sigstore...), "\n\n"...), want: Sigstore},
 		{name: "an armor header carrying the marker text", sig: []byte("-----BEGIN PGP SIGNATURE-----\nComment: see -----BEGIN x-----\n\nQUJD\n=abcd\n-----END PGP SIGNATURE-----\n"), want: OpenPGP},
 		{name: "a label naming no kind", sig: block("CERTIFICATE", der), wantErr: `"CERTIFICATE" names no signature kind`},
+		{name: "PUBLIC KEY names no git signature kind", sig: block("PUBLIC KEY", der), wantErr: `"PUBLIC KEY" names no signature kind`},
 		{name: "PGP MESSAGE names no kind", sig: []byte("-----BEGIN PGP MESSAGE-----\n\nQUJD\n=abcd\n-----END PGP MESSAGE-----\n"), wantErr: `"PGP MESSAGE" names no signature kind`},
 		{name: "a bare body is no block", sig: []byte("MIIBCg==\n"), wantErr: "does not begin with an armor header line"},
 		{name: "text is no block", sig: []byte("not a signature\n"), wantErr: "does not begin with an armor header line"},
@@ -79,8 +64,6 @@ func TestSignatureKindOf(t *testing.T) {
 		})
 	}
 	t.Run("a non-ASCII space after the footer", func(t *testing.T) {
-		// The split hands the header's bytes on whole, the space
-		// among them.
 		obj := Object{Kind: Commit, Format: SHA1, Raw: mustJoin(t, minimalCommitPayload(), append(append([]byte(nil), sigstore...), "\u00a0\n"...))}
 		if _, err := SignatureKindOf(obj); err == nil ||
 			!strings.Contains(err.Error(), "beside its armored block") {
@@ -108,21 +91,10 @@ func TestSignatureKindOf(t *testing.T) {
 	})
 }
 
-// The sigstore verifier and the embedded-proof probe read a sigstore
-// signature alone: a block of another label — one whose body is no
-// CMS, so a parse before the kind check would fail otherwise, and one
-// whose body is a CMS signature that would verify — is
-// ErrSignatureKind, never read as CMS and never answered false
-// (REQ-verify-signature-kind, REQ-detect-embedded). And what the
-// verifier is handed is the labelled block's bytes and no other:
-// armor text within them names no second block.
 func TestSigstorePathsRefuseOtherKinds(t *testing.T) {
 	ctx := context.Background()
-	vs, err := ca.NewVirtualSigstore()
-	if err != nil {
-		t.Fatalf("NewVirtualSigstore: %v", err)
-	}
-	tr, err := ParseTrustedRoot(virtualTrustedRootBytes(t, vs))
+	vs := newVirtualCA(t)
+	tr, err := ParseTrustedRoot(vs.trustedRootBytes(t))
 	if err != nil {
 		t.Fatalf("ParseTrustedRoot: %v", err)
 	}
@@ -169,10 +141,6 @@ func TestSigstorePathsRefuseOtherKinds(t *testing.T) {
 		}
 	})
 	t.Run("armor within the body names no second block", func(t *testing.T) {
-		// A sigstore block whose bytes are junk followed by the
-		// fixture's whole armored signature: the block's bytes are no
-		// CMS, and the verifier must not find the signature within them
-		// and verify that instead.
 		payload, sig, err := splitSignature(Object{Kind: Commit, Format: SHA1, Raw: raw})
 		if err != nil {
 			t.Fatal(err)
@@ -196,9 +164,5 @@ func TestSigstorePathsRefuseOtherKinds(t *testing.T) {
 
 func mustJoin(t *testing.T, payload, sig []byte) []byte {
 	t.Helper()
-	raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: payload, Gpgsig: sig})
-	if err != nil {
-		t.Fatalf("JoinCommit: %v", err)
-	}
-	return raw
+	return joinCommitRaw(payload, sig, nil)
 }

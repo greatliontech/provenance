@@ -1,14 +1,10 @@
-package gitprov
+package provenance
 
 import (
-	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"strings"
 	"testing"
-
-	gitsign "github.com/sigstore/gitsign/pkg/git"
-	"github.com/sigstore/sigstore-go/pkg/testing/ca"
 )
 
 func TestHasEmbeddedRekor(t *testing.T) {
@@ -24,20 +20,11 @@ func TestHasEmbeddedRekor(t *testing.T) {
 	})
 
 	t.Run("false: a default-mode signed commit embeds no Rekor attribute", func(t *testing.T) {
-		vs, err := ca.NewVirtualSigstore()
-		if err != nil {
-			t.Fatalf("NewVirtualSigstore: %v", err)
-		}
-		leaf, key, err := vs.GenerateLeafCert(testSubject, testIssuer)
-		if err != nil {
-			t.Fatalf("GenerateLeafCert: %v", err)
-		}
+		vs := newVirtualCA(t)
+		leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
 		payload := minimalCommitPayload()
-		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key.(crypto.Signer))
-		raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: payload, Gpgsig: sig})
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
-		}
+		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
+		raw := joinCommitRaw(payload, sig, nil)
 		got, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: raw})
 		if err != nil {
 			t.Fatalf("HasEmbeddedRekor = %v, want nil", err)
@@ -47,9 +34,6 @@ func TestHasEmbeddedRekor(t *testing.T) {
 		}
 	})
 
-	// The error cases assert the failing stage's own message: each guard
-	// must report its own failure, not lean on a later stage tripping
-	// over the earlier stage's garbage.
 	t.Run("error: unsigned commit fails closed", func(t *testing.T) {
 		if _, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: minimalCommitPayload()}); err == nil ||
 			!strings.Contains(err.Error(), "not signed") {
@@ -66,13 +50,30 @@ func TestHasEmbeddedRekor(t *testing.T) {
 
 	t.Run("error: malformed CMS signature fails closed, never answers false", func(t *testing.T) {
 		badSig := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: []byte("not DER")})
-		raw, err := gitsign.JoinCommit(&gitsign.CommitSig{Payload: minimalCommitPayload(), Gpgsig: badSig})
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
-		}
+		raw := joinCommitRaw(minimalCommitPayload(), badSig, nil)
 		if _, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: raw}); err == nil ||
 			!strings.Contains(err.Error(), "parse CMS") {
 			t.Fatalf("HasEmbeddedRekor = %v, want parse-CMS error", err)
+		}
+	})
+
+	t.Run("error: duplicate or non-octet-string embedded Rekor attribute fails closed", func(t *testing.T) {
+		vs := newVirtualCA(t)
+		leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
+		payload := minimalCommitPayload()
+
+		intAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, 42)
+		badDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, []cmsAttribute{intAttr})
+		badPEM := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: badDER})
+		if got, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(payload, badPEM, nil)}); err == nil || got {
+			t.Fatalf("HasEmbeddedRekor(non-octet-string attr) = (%v, %v), want (false, err)", got, err)
+		}
+
+		octAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, []byte("x"))
+		dupDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, []cmsAttribute{octAttr, octAttr})
+		dupPEM := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: dupDER})
+		if got, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(payload, dupPEM, nil)}); err == nil || got {
+			t.Fatalf("HasEmbeddedRekor(duplicate attr) = (%v, %v), want (false, err)", got, err)
 		}
 	})
 }

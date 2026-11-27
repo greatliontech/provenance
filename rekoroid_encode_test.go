@@ -1,27 +1,12 @@
-package gitprov
-
-// Test-only faithful port of gitsign v0.16.0 internal/rekor/oid encode side
-// (oid.go ToAttributes + pbcompat.go logEntryAnonToProto). Production needs
-// only the decode side (rekoroid.go); the encode side exists solely to drive
-// TestRekoroidGoldenFidelity exactly as gitsign's own TestOID does — a
-// tlog.json → attrs → LogEntryAnon round-trip — so the decode port is
-// validated against gitsign's golden vector with gitsign's proven method.
-// Apache-2.0, © The Sigstore Authors. Re-audit on any gitsign bump.
+package provenance
 
 import (
 	"encoding/hex"
 	"fmt"
-
-	"github.com/github/smimesign/ietf-cms/protocol"
-	commonv1 "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
-	rekorpb "github.com/sigstore/protobuf-specs/gen/pb-go/rekor/v1"
-	"github.com/sigstore/rekor/pkg/generated/models"
-	"github.com/sigstore/rekor/pkg/types/hashedrekord"
-	hashedrekord_v001 "github.com/sigstore/rekor/pkg/types/hashedrekord/v0.0.1"
-	"google.golang.org/protobuf/proto"
+	"testing"
 )
 
-func logEntryAnonToProto(le *models.LogEntryAnon, kind *rekorpb.KindVersion) (*rekorpb.TransparencyLogEntry, error) {
+func logEntryAnonToProto(le *testLogEntryAnon) (*rekorLogEntry, error) {
 	if le == nil {
 		return nil, nil
 	}
@@ -41,49 +26,30 @@ func logEntryAnonToProto(le *models.LogEntryAnon, kind *rekorpb.KindVersion) (*r
 	if err != nil {
 		return nil, fmt.Errorf("error decoding Verification.InclusionProof.RootHash: %w", err)
 	}
-	out := &rekorpb.TransparencyLogEntry{
-		LogIndex:       *le.LogIndex,
-		LogId:          &commonv1.LogId{KeyId: logID},
-		IntegratedTime: *le.IntegratedTime,
-		InclusionPromise: &rekorpb.InclusionPromise{
-			SignedEntryTimestamp: le.Verification.SignedEntryTimestamp,
-		},
-		InclusionProof: &rekorpb.InclusionProof{
+	return &rekorLogEntry{
+		LogIndex:             *le.LogIndex,
+		LogID:                logID,
+		Kind:                 "hashedrekord",
+		Version:              "0.0.1",
+		IntegratedTime:       *le.IntegratedTime,
+		SignedEntryTimestamp: le.Verification.SignedEntryTimestamp,
+		InclusionProof: &rekorInclusionProof{
 			LogIndex:   *le.Verification.InclusionProof.LogIndex,
 			RootHash:   rootHash,
 			TreeSize:   *le.Verification.InclusionProof.TreeSize,
 			Hashes:     hashes,
-			Checkpoint: &rekorpb.Checkpoint{Envelope: *le.Verification.InclusionProof.Checkpoint},
+			Checkpoint: *le.Verification.InclusionProof.Checkpoint,
 		},
-		KindVersion: kind,
-	}
-	switch b := le.Body.(type) {
-	case string:
-		out.CanonicalizedBody = []byte(b)
-	default:
-		return nil, fmt.Errorf("unknown body type %T", le.Body)
-	}
-	return out, nil
+	}, nil
 }
 
-func toAttributes(tlog *models.LogEntryAnon) (protocol.Attributes, error) {
-	pb, err := logEntryAnonToProto(tlog, &rekorpb.KindVersion{
-		Kind:    hashedrekord.KIND,
-		Version: hashedrekord_v001.APIVERSION,
-	})
+func toAttributes(t *testing.T, tlog *testLogEntryAnon) ([]cmsAttribute, error) {
+	t.Helper()
+	pb, err := logEntryAnonToProto(tlog)
 	if err != nil {
 		return nil, err
 	}
 	pb.CanonicalizedBody = nil
-	out, err := proto.Marshal(pb)
-	if err != nil {
-		return nil, err
-	}
-	attrs := make(protocol.Attributes, 0, 1)
-	attr, err := protocol.NewAttribute(oidRekorTransparencyLogEntry, out)
-	if err != nil {
-		return nil, err
-	}
-	attrs = append(attrs, attr)
-	return attrs, nil
+	out := encodeTransparencyLogEntryProto(pb)
+	return []cmsAttribute{makeCMSAttribute(t, oidRekorTransparencyLogEntry, out)}, nil
 }

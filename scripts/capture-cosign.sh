@@ -64,7 +64,7 @@ verifyAs() {
 if [ -z "${DIGEST:-}" ]; then
   # A minimal OCI image: one layer holding one file.
   mkdir -p "$tmp/layer"
-  printf 'gitprov cosign capture\n' > "$tmp/layer/capture.txt"
+  printf 'provenance cosign capture\n' > "$tmp/layer/capture.txt"
   tar -C "$tmp/layer" -cf "$tmp/layer.tar" capture.txt
   tag="capture-$(date -u +%Y%m%dT%H%M%SZ)"
   crane append --oci-empty-base -f "$tmp/layer.tar" -t "$IMAGE:$tag" > /dev/null

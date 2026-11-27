@@ -1,13 +1,14 @@
-package gitprov
+package provenance
+
+import (
+	"errors"
+	"fmt"
+)
 
 // HasEmbeddedRekor reports whether the object's signature carries an
 // embedded Rekor TransparencyLogEntry in its CMS unsigned attributes —
 // i.e. the signer used gitsign's offline Rekor mode
-// (REQ-detect-embedded). Present means the proof is offline-verifiable
-// via Verify with transparency required; absent means the signature is
-// from gitsign's default online mode, whose legacy Rekor entry is not
-// offline-verifiable, so a transparency-requiring caller must reject
-// the object — and never query Rekor to recover it.
+// (REQ-detect-embedded).
 //
 // It establishes NO trust and performs NO verification — it only
 // inspects for the attribute's presence, so consumers can produce a
@@ -24,9 +25,6 @@ func HasEmbeddedRekor(obj Object) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Only a sigstore signature can carry the attribute; a signature
-	// of another kind is ErrSignatureKind, never false
-	// (REQ-verify-signature-kind, REQ-detect-embedded).
 	der, err := sigstoreSignature(sig)
 	if err != nil {
 		return false, err
@@ -35,6 +33,12 @@ func HasEmbeddedRekor(obj Object) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = si.UnsignedAttrs.GetOnlyAttributeValueBytes(oidRekorTransparencyLogEntry)
-	return err == nil, nil
+	var raw []byte
+	if err := unmarshalAttribute(si.UnsignedAttrs, oidRekorTransparencyLogEntry, &raw); err != nil {
+		if errors.Is(err, errAttrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("provenance: embedded Rekor attribute: %w", err)
+	}
+	return true, nil
 }

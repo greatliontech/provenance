@@ -1,0 +1,21 @@
+name: Release
+
+# The release gate: a tag is cut only after the CI workflow succeeded on
+# the pushed commit.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches:
+      - main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    uses: greatliontech/actions/.github/workflows/go-release.yml@main
+    permissions:
+      contents: write
+    secrets: inherit

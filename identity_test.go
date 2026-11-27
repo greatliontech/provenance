@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"crypto/ecdsa"
@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sigstore/sigstore-go/pkg/testing/ca"
-	"github.com/sigstore/sigstore/pkg/cryptoutils"
 	"pgregory.net/rapid"
 )
 
@@ -71,14 +69,8 @@ func TestIdentityMatch(t *testing.T) {
 		subject = "nikolas.sepos@gmail.com"
 		issuer  = "https://accounts.google.com"
 	)
-	vs, err := ca.NewVirtualSigstore()
-	if err != nil {
-		t.Fatalf("NewVirtualSigstore: %v", err)
-	}
-	leaf, _, err := vs.GenerateLeafCert(subject, issuer)
-	if err != nil {
-		t.Fatalf("GenerateLeafCert: %v", err)
-	}
+	vs := newVirtualCA(t)
+	leaf, _ := vs.generateLeafCert(t, subject, issuer)
 
 	t.Run("exact issuer + exact subject", func(t *testing.T) {
 		id := Identity{Issuer: issuer, Subject: subject}
@@ -213,15 +205,12 @@ func TestIdentityMatch(t *testing.T) {
 	})
 
 	t.Run("Fulcio OtherName SAN is a subject candidate", func(t *testing.T) {
-		on, err := cryptoutils.MarshalOtherNameSAN("mutant", true)
-		if err != nil {
-			t.Fatalf("MarshalOtherNameSAN: %v", err)
-		}
+		on := marshalOtherNameSANExt(t, "mutant", true)
 		cert := testCert(t, &x509.Certificate{
 			SerialNumber:    big.NewInt(4),
 			NotBefore:       time.Now().Add(-time.Minute),
 			NotAfter:        time.Now().Add(time.Hour),
-			ExtraExtensions: []pkix.Extension{fulcioIssuerExt(t, issuer), *on},
+			ExtraExtensions: []pkix.Extension{fulcioIssuerExt(t, issuer), on},
 		})
 		id := Identity{Issuer: issuer, Subject: "mutant"}
 		ms, iss, err := id.match(cert)
@@ -317,7 +306,7 @@ func testCert(t *testing.T, tmpl *x509.Certificate) *x509.Certificate {
 	}
 	tmpl.KeyUsage = x509.KeyUsageDigitalSignature
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
-	tmpl.Subject = pkix.Name{CommonName: "gitprov-test"}
+	tmpl.Subject = pkix.Name{CommonName: "provenance-test"}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)

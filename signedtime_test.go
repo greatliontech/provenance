@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"context"

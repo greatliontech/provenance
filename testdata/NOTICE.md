@@ -9,10 +9,10 @@ from github.com/sigstore/gitsign v0.16.0 `internal/rekor/oid/testdata/`
 Copyright The Sigstore Authors. Licensed under the Apache License,
 Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
 
-Used as golden vectors to prove `rekoroid.go` — a faithful port of that
-un-importable gitsign internal package — reconstructs the Rekor
-HashedRekord byte-identically to upstream. Re-vendor on any gitsign
-bump.
+Used as golden vectors to prove `rekor.go` (`HashedRekordBody` and the
+embedded `TransparencyLogEntry` decoder, tested by
+`TestRekoroidGoldenFidelity` in `rekoroid_test.go`) reconstructs the
+Rekor HashedRekord byte-identically to upstream gitsign.
 
 ## Recorded real-bytes fixtures
 
@@ -50,8 +50,8 @@ Expected verified identity of the positive fixture (frozen in
 - `TrustedRootDigest`   = `sha256:0ba58f6c09c271f664f0f8c1fa62e2065844ca89a0397c0178ed5188f6096724`
   (= sha256 of `gitsign-fixture-trusted-root.json` raw bytes)
 
-Re-capture (re-sign + re-fetch root, `rekorMode=offline`) if a
-gitsign/sigstore-go bump requires it, and update the expected values.
+Re-capture (re-sign + re-fetch root, `rekorMode=offline`) only if the
+gitsign wire format changes, and update the expected values.
 
 ## Captured cosign vectors
 

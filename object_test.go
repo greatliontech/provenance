@@ -1,4 +1,4 @@
-package gitprov
+package provenance
 
 import (
 	"bytes"
@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	gitsign "github.com/sigstore/gitsign/pkg/git"
 	"pgregory.net/rapid"
 )
 
@@ -65,59 +64,57 @@ func TestSplitSignature(t *testing.T) {
 	commit := minimalCommitPayload()
 	tag := minimalTagPayload()
 
-	join := func(t *testing.T, cs *gitsign.CommitSig) []byte {
-		t.Helper()
-		raw, err := gitsign.JoinCommit(cs)
-		if err != nil {
-			t.Fatalf("JoinCommit: %v", err)
-		}
-		return raw
+	type commitSig struct {
+		Payload      []byte
+		Gpgsig       []byte
+		GpgsigSha256 []byte
 	}
-	joinTag := func(t *testing.T, ts *gitsign.TagSig) []byte {
+	type tagSig struct {
+		Payload      []byte
+		Gpgsig       []byte
+		GpgsigSha256 []byte
+		InBody       []byte
+	}
+	join := func(t *testing.T, cs *commitSig) []byte {
 		t.Helper()
-		raw, err := gitsign.JoinTag(ts)
-		if err != nil {
-			t.Fatalf("JoinTag: %v", err)
-		}
-		return raw
+		return joinCommitRaw(cs.Payload, cs.Gpgsig, cs.GpgsigSha256)
+	}
+	joinTag := func(t *testing.T, ts *tagSig) []byte {
+		t.Helper()
+		return joinTagRaw(ts.Payload, ts.Gpgsig, ts.GpgsigSha256, ts.InBody)
 	}
 
-	bothHeaders := join(t, &gitsign.CommitSig{Payload: commit, Gpgsig: fakePEM, GpgsigSha256: fake256})
+	bothHeaders := join(t, &commitSig{Payload: commit, Gpgsig: fakePEM, GpgsigSha256: fake256})
 
 	tests := []struct {
-		name    string
-		obj     Object
-		wantErr string
-		wantSig []byte
-		wantPfx string
-		// wantPayload, when set, is the whole payload: the cases
-		// pinning which bytes git's rules leave in and cut out.
+		name        string
+		obj         Object
+		wantErr     string
+		wantSig     []byte
+		wantPfx     string
 		wantPayload []byte
 	}{
 		{"commit sha1 form selects gpgsig",
-			Object{Commit, SHA1, join(t, &gitsign.CommitSig{Payload: commit, Gpgsig: fakePEM})}, "", fakePEM, "tree ", nil},
+			Object{Commit, SHA1, join(t, &commitSig{Payload: commit, Gpgsig: fakePEM})}, "", fakePEM, "tree ", nil},
 		{"commit sha256 form selects gpgsig-sha256",
-			Object{Commit, SHA256, join(t, &gitsign.CommitSig{Payload: commit, GpgsigSha256: fake256})}, "", fake256, "tree ", nil},
+			Object{Commit, SHA256, join(t, &commitSig{Payload: commit, GpgsigSha256: fake256})}, "", fake256, "tree ", nil},
 		{"dual-header commit: sha1 form picks gpgsig",
 			Object{Commit, SHA1, bothHeaders}, "", fakePEM, "tree ", nil},
 		{"dual-header commit: sha256 form picks gpgsig-sha256",
 			Object{Commit, SHA256, bothHeaders}, "", fake256, "tree ", nil},
 		{"commit sha1 form with only the alternate-form header is unsigned",
-			Object{Commit, SHA1, join(t, &gitsign.CommitSig{Payload: commit, GpgsigSha256: fake256})}, "commit is not signed", nil, "", nil},
+			Object{Commit, SHA1, join(t, &commitSig{Payload: commit, GpgsigSha256: fake256})}, "commit is not signed", nil, "", nil},
 		{"commit sha256 form with only the alternate-form header is unsigned",
-			Object{Commit, SHA256, join(t, &gitsign.CommitSig{Payload: commit, Gpgsig: fakePEM})}, "commit is not signed", nil, "", nil},
+			Object{Commit, SHA256, join(t, &commitSig{Payload: commit, Gpgsig: fakePEM})}, "commit is not signed", nil, "", nil},
 		{"commit unsigned", Object{Commit, SHA1, commit}, "commit is not signed", nil, "", nil},
 		{"tag in-body signature, sha1 form",
-			Object{Tag, SHA1, joinTag(t, &gitsign.TagSig{Payload: tag, InBody: fakePEM})}, "", fakePEM, "object ", nil},
+			Object{Tag, SHA1, joinTag(t, &tagSig{Payload: tag, InBody: fakePEM})}, "", fakePEM, "object ", nil},
 		{"tag in-body signature, sha256 form",
-			Object{Tag, SHA256, joinTag(t, &gitsign.TagSig{Payload: tag, InBody: fakePEM})}, "", fakePEM, "object ", nil},
-		// A tag header signature signs the ALTERNATE-form bytes; it is
-		// never the signature of the form in hand and must not be
-		// selected.
+			Object{Tag, SHA256, joinTag(t, &tagSig{Payload: tag, InBody: fakePEM})}, "", fakePEM, "object ", nil},
 		{"tag with only a gpgsig header is unsigned",
-			Object{Tag, SHA256, joinTag(t, &gitsign.TagSig{Payload: tag, Gpgsig: fakePEM})}, "tag is not signed", nil, "", nil},
+			Object{Tag, SHA256, joinTag(t, &tagSig{Payload: tag, Gpgsig: fakePEM})}, "tag is not signed", nil, "", nil},
 		{"tag with only a gpgsig-sha256 header is unsigned",
-			Object{Tag, SHA1, joinTag(t, &gitsign.TagSig{Payload: tag, GpgsigSha256: fake256})}, "tag is not signed", nil, "", nil},
+			Object{Tag, SHA1, joinTag(t, &tagSig{Payload: tag, GpgsigSha256: fake256})}, "tag is not signed", nil, "", nil},
 		{"tag unsigned", Object{Tag, SHA1, tag}, "tag is not signed", nil, "", nil},
 		// A second header of the form's name is gathered into the same
 		// signature, as git gathers it; what that holds is the

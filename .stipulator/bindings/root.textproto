@@ -6,9 +6,9 @@ bindings {
   content_hash: "6ba7cbe0dd463b1294a5563061991dcd4987969686db5a1a388c30b2012836fc"
   source_hash: "c87a8827d7b346780a165648aa34016e85ff8fb5d0e6d4ad58b77bf1ceb20dce"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.ParseTrustedRoot"
+  symbol: "github.com/greatliontech/provenance.ParseTrustedRoot"
   role: BINDING_ROLE_IMPLEMENTS
-  shape_hash: "51b17b8307a053ccdb8ea856f43932b63c854c2cf55858b2b6cf724418eda5ea"
+  shape_hash: "b956863aacb2fa1ca468355bd20cf69091be951e4d778f51bb4f86d48334cd2d"
 }
 
 bindings {
@@ -16,7 +16,7 @@ bindings {
   content_hash: "6ba7cbe0dd463b1294a5563061991dcd4987969686db5a1a388c30b2012836fc"
   source_hash: "c87a8827d7b346780a165648aa34016e85ff8fb5d0e6d4ad58b77bf1ceb20dce"
   backend: "go"
-  symbol: "github.com/greatliontech/gitprov.TestLoadTrustedRoot"
+  symbol: "github.com/greatliontech/provenance.TestLoadTrustedRoot"
   role: BINDING_ROLE_TESTS
-  shape_hash: "77c1ede6940345e17914670d3ff473d6bd8582af5d6737460f22b2d405e6820b"
+  shape_hash: "8065790d669db83f562e8743c6b3dba4dcf06a55560a79a11c9ac684f779596b"
 }
