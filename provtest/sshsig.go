@@ -19,7 +19,7 @@ import (
 // the SSH signature envelope (PROTOCOL.sshsig) in the git namespace,
 // armored under the label git stores it by. Its markers are spelled
 // here on their own, so a test of the verifier's checks shares none
-// of its constants; the options let a test shape every field the
+// of its constants. The options let a test shape every field the
 // verifier judges.
 type SSHKey struct {
 	signer ssh.AlgorithmSigner
@@ -104,19 +104,19 @@ func (k *SSHKey) PublicKey() ssh.PublicKey { return k.pub }
 // Fingerprint is the key's SHA-256 fingerprint as OpenSSH spells it.
 func (k *SSHKey) Fingerprint() string { return ssh.FingerprintSHA256(k.pub) }
 
-// SSHOptions shape a signature away from what OpenSSH writes for git;
-// each zero value is OpenSSH's own.
+// SSHOptions shape a signature away from what OpenSSH writes for git.
+// Each zero value is OpenSSH's own.
 type SSHOptions struct {
-	Namespace      string            // the namespace signed in; "" is git's
+	Namespace      string            // namespace signed in ("" is git's)
 	NoNamespace    bool              // an empty namespace, which "" cannot spell
-	HashAlg        string            // the hash named in the envelope; "" is sha512
-	Reserved       string            // the envelope's reserved field; "" as OpenSSH writes it, and the blob carries it empty whatever it is
-	SignedReserved string            // the blob's reserved field, which OpenSSH signs empty; set, the signature is over a blob OpenSSH never signs
-	Version        uint32            // the envelope version; 0 is 1
-	Preamble       string            // the envelope preamble; "" is SSHSIG
-	Algorithm      string            // the signing algorithm; "" is the key's default (rsa-sha2-512 for RSA)
-	Embed          ssh.PublicKey     // the key the envelope carries; nil is the signer's
-	CarriedKey     []byte            // the raw bytes carried as the key, whatever they are; nil is Embed's wire form, and set it takes precedence over Embed
+	HashAlg        string            // hash named in the envelope ("" is sha512)
+	Reserved       string            // envelope reserved field ("" as OpenSSH writes it, and the blob carries it empty whatever it is)
+	SignedReserved string            // blob reserved field, which OpenSSH signs empty (when set, the signature is over a blob OpenSSH never signs)
+	Version        uint32            // envelope version (0 is 1)
+	Preamble       string            // envelope preamble ("" is SSHSIG)
+	Algorithm      string            // signing algorithm ("" is the key's default, rsa-sha2-512 for RSA)
+	Embed          ssh.PublicKey     // key carried in the envelope (nil is the signer's)
+	CarriedKey     []byte            // raw bytes carried as the key (nil is Embed's wire form, taking precedence over Embed when set)
 	Trailing       []byte            // bytes appended to the envelope
 	SigTrailing    []byte            // bytes appended to the signature blob within the envelope, after a FIDO key's flags and counter
 	Headers        map[string]string // header lines written into the armor

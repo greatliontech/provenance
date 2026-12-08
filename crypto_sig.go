@@ -64,7 +64,7 @@ func defaultPublicKeyHash(pub crypto.PublicKey) (crypto.Hash, error) {
 }
 
 // verifyPublicKeySignature verifies sig over message using pub. If hashOverride
-// is non-zero, ECDSA/RSA signatures hash message with hashOverride; otherwise
+// is non-zero, ECDSA/RSA signatures hash message with hashOverride. Otherwise
 // the key's canonical hash is used. Pure Ed25519 verifies directly over message.
 func verifyPublicKeySignature(pub crypto.PublicKey, message, sig []byte, hashOverride crypto.Hash, rsaPSS bool) error {
 	defaultHash, err := defaultPublicKeyHash(pub)

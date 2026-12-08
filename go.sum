@@ -4,8 +4,8 @@ github.com/cloudflare/circl v1.6.3 h1:9GPOhQGF9MCYUeXyMYlqTR6a5gTrgR/fBLXvUgtVcg
 github.com/cloudflare/circl v1.6.3/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
-github.com/greatliontech/glob v0.3.0 h1:g0igML8qpf1gom0KVef4Jf1hFmD+O2WAAKexQNLk/kc=
-github.com/greatliontech/glob v0.3.0/go.mod h1:2GCLEmzSHTM+1L3ZxH7gr4CEAOwPM1N1SEyk8R25Ke0=
+github.com/greatliontech/glob v0.3.1 h1:70nFeFmFaTVzq/aTr6dG8t28KTodk9JqlPEUO9nHqRQ=
+github.com/greatliontech/glob v0.3.1/go.mod h1:2GCLEmzSHTM+1L3ZxH7gr4CEAOwPM1N1SEyk8R25Ke0=
 github.com/greatliontech/stipulator/stipulate/structural v0.3.0 h1:VlS2R0BC1oTBRePffJtkwjzy1jf0Cozphab/fqD/AJw=
 github.com/greatliontech/stipulator/stipulate/structural v0.3.0/go.mod h1:EamD9lGjaQ52lCU4ja1oKftZ7PMrDTC1Th9kVxBgSWk=
 golang.org/x/crypto v0.56.0 h1:GUh5Ii4J5jtcseSMiRqr1jXCNHoxjeV9Fmekc2oLy6Y=

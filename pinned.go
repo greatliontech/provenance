@@ -59,10 +59,10 @@ func (k PinnedKey) valid() bool {
 // Kind is the signature kind the key verifies: OpenPGP, SSH, or PKIX.
 func (k PinnedKey) Kind() SignatureKind { return k.kind }
 
-// Fingerprint is the key's fingerprint as its kind spells it: for an
-// OpenPGP key, the primary key's fingerprint as uppercase hex; for an
-// SSH key, OpenSSH's SHA-256 form ("SHA256:" and the unpadded base64
-// of the hash of the key's wire form); for a PKIX key, "sha256:<hex>"
+// Fingerprint is the key's fingerprint as its kind spells it. For an
+// OpenPGP key, it is the primary key's fingerprint as uppercase hex. For an
+// SSH key, it is OpenSSH's SHA-256 form ("SHA256:" and the unpadded base64
+// of the hash of the key's wire form). For a PKIX key, it is "sha256:<hex>"
 // of its canonical DER SubjectPublicKeyInfo bytes.
 func (k PinnedKey) Fingerprint() string { return k.fingerprint }
 

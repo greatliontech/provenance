@@ -14,7 +14,7 @@ import (
 // inspects for the attribute's presence, so consumers can produce a
 // precise unverifiable-versus-invalid diagnosis. An unsigned or
 // structurally malformed object returns an error rather than answering
-// false, so callers fail closed; so does an object signed by a
+// false, so callers fail closed. The same applies to an object signed by a
 // signature of another kind (ErrSignatureKind), which carries no
 // sigstore attribute to inspect.
 func HasEmbeddedRekor(obj Object) (bool, error) {

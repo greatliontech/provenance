@@ -17,23 +17,23 @@ type VerifiedIdentity struct {
 	Subject             string // the cert SAN that matched policy
 	Issuer              string // the cert OIDC issuer
 	CertFingerprint     string // "sha256:<hex>" of the leaf cert DER
-	RekorLogIndex       int64  // transparency not required ⇒ 0; with it, a genuine entry MAY still be index 0 (Rekor logIndex minimum is 0) — not an unset sentinel
-	RekorIntegratedTime int64  // 0 iff transparency was not required (a real entry's integratedTime is wall-clock seconds, never the 1970 epoch — this IS a reliable unset signal); for an image, the signed time the leaf was judged at
+	RekorLogIndex       int64  // 0 when transparency is not required, though a genuine entry may still have index 0 (Rekor logIndex starts at 0) — not an unset sentinel
+	RekorIntegratedTime int64  // 0 iff transparency was not required (a real entry's integratedTime is wall-clock seconds, never the 1970 epoch), or for an image the signed time the leaf was judged at
 	TrustedRootDigest   string // the pinned-root digest verified against (TrustedRoot.Digest)
-	Digest              string // for an image, the "<algorithm>:<hex>" digest verified; empty for a git object
+	Digest              string // for an image, the "<algorithm>:<hex>" digest verified (empty for a git object)
 }
 
 // Verify verifies a git object's provenance against the policy and the
-// pinned trusted root, fully offline (REQ-verify-offline): the CMS
+// pinned trusted root, fully offline (REQ-verify-offline). The CMS
 // signature at the object form's location verifies as a detached
 // signature over the split payload against a Fulcio chain ending in the
-// pinned root (REQ-verify-cert-chain); with requireTransparency, the
+// pinned root (REQ-verify-cert-chain). With requireTransparency, the
 // Rekor inclusion proof and signed entry timestamp embedded in the
 // signature's unsigned attributes are bound to this signature and
 // verified against the pinned root's log keys
-// (REQ-verify-embedded-rekor) and the leaf is judged at the entry's
-// integrated time, its chain and its signed certificate timestamp
-// (REQ-verify-signed-time); and the certificate identity must match
+// (REQ-verify-embedded-rekor), and the leaf is judged at the entry's
+// integrated time along with its chain and signed certificate timestamp
+// (REQ-verify-signed-time). The certificate identity must match
 // policy on both axes (REQ-verify-identity-match). Every failure
 // returns an error and no VerifiedIdentity (REQ-verify-fail-closed).
 func Verify(ctx context.Context, obj Object, id Identity, tr *TrustedRoot, requireTransparency bool) (*VerifiedIdentity, error) {

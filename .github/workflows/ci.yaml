@@ -37,6 +37,13 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      - name: Cross-OS vet and difftest vet
+        if: runner.os == 'Linux'
+        run: |
+          for os in darwin windows freebsd; do
+            GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+          done
+          go -C internal/difftest vet ./...
       - name: Verify gofmt
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l . | tee /dev/stderr)"

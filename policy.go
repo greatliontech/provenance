@@ -23,12 +23,12 @@ type Policy struct {
 	// in order.
 	Identities []Identity
 	// RequireTransparency requires an embedded Rekor transparency proof
-	// and signed-time leaf judgment on Git Sigstore signatures; keyless
+	// and signed-time leaf judgment on Git Sigstore signatures. Keyless
 	// OCI image verification always requires transparency and a signed
 	// time regardless of this flag.
 	RequireTransparency bool
 	// Keys lists the accepted pinned public keys (OpenPGP or SSH for
-	// git objects; PKIX for OCI image carriers).
+	// git objects, PKIX for OCI image carriers).
 	Keys []PinnedKey
 }
 
@@ -79,7 +79,7 @@ type Result struct {
 // concatenated armored blocks on a commit, or contiguous trailing
 // armored blocks on an annotated tag. It returns on the first signature
 // that cryptographically verifies over the exact signed payload and
-// matches policy; unrelated, expired, malformed, or unaccepted
+// matches policy. Unrelated, expired, malformed, or unaccepted
 // co-signatures never poison a valid match.
 func VerifyObject(ctx context.Context, obj Object, policy Policy) (*Result, error) {
 	if ctx != nil {

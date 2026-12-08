@@ -18,16 +18,16 @@ import (
 // OpenPGPKey is a key that signs git objects as gpg does for git: a
 // binary-mode detached signature, armored under the label git stores
 // it by. Its armor is written by the OpenPGP library, its markers no
-// verifier's; the options let a test shape what the verifier judges.
+// verifier's. The options let a test shape what the verifier judges.
 type OpenPGPKey struct {
 	entity *openpgp.Entity
 }
 
 // OpenPGPKeyOptions shape a key away from gpg's quick-generated
-// signing key; each zero value is that key's.
+// signing key. Each zero value is that key's default.
 type OpenPGPKeyOptions struct {
-	Created  time.Time     // the key's creation time; zero is now
-	Lifetime time.Duration // the key's validity from its creation; zero is no expiry
+	Created  time.Time     // key creation time (zero is now)
+	Lifetime time.Duration // key validity from creation (zero is no expiry)
 }
 
 // NewOpenPGPKey makes an EdDSA key with one identity: the primary key
@@ -52,7 +52,7 @@ func NewOpenPGPKeyWith(t testing.TB, o OpenPGPKeyOptions) *OpenPGPKey {
 }
 
 // Revoke adds a revocation of the key made at the time, the key
-// superseded — a revocation that counts from its time; a public block
+// superseded — a revocation that counts from its time. A public block
 // exported after carries it.
 func (k *OpenPGPKey) Revoke(t testing.TB, at time.Time) *OpenPGPKey {
 	t.Helper()
@@ -83,7 +83,7 @@ func (k *OpenPGPKey) RevokeRetired(t testing.TB, at time.Time) *OpenPGPKey {
 
 // ReSign adds a fresh self-signature of the key's identity made at
 // the time, as gpg does when an owner extends a key's expiry or
-// changes its preferences; a block exported after carries it, and
+// changes its preferences. A block exported after carries it, and
 // readers take the newest self-signature as the key's.
 func (k *OpenPGPKey) ReSign(t testing.TB, at time.Time) *OpenPGPKey {
 	t.Helper()
@@ -326,7 +326,7 @@ func WithBadChecksum(t testing.TB, armored string) string {
 	return armored[:i+2] + "AAAA" + armored[i+6:]
 }
 
-// WithSigningSubkey adds a signing subkey to the key; signatures
+// WithSigningSubkey adds a signing subkey to the key. Signatures
 // made after are the subkey's, as gpg signs with a signing subkey
 // when a key has one.
 func (k *OpenPGPKey) WithSigningSubkey(t testing.TB) *OpenPGPKey {
@@ -334,11 +334,11 @@ func (k *OpenPGPKey) WithSigningSubkey(t testing.TB) *OpenPGPKey {
 	return k.WithSigningSubkeyWith(t, SubkeyOptions{})
 }
 
-// SubkeyOptions shape a signing subkey; each zero value is gpg's.
+// SubkeyOptions shape a signing subkey. Each zero value is gpg's default.
 type SubkeyOptions struct {
-	Created         time.Time     // the subkey's creation time; zero is now
-	Lifetime        time.Duration // the subkey's validity from its creation; zero is no expiry
-	BindingLifetime time.Duration // the binding signature's own validity; zero is no expiry
+	Created         time.Time     // subkey creation time (zero is now)
+	Lifetime        time.Duration // subkey validity from creation (zero is no expiry)
+	BindingLifetime time.Duration // binding signature validity (zero is no expiry)
 }
 
 // WithSigningSubkeyWith adds the signing subkey the options shape.
@@ -381,7 +381,7 @@ func (k *OpenPGPKey) revokeSubkey(t testing.TB, at time.Time, reason packet.Reas
 }
 
 // signingSubkey is the entity's first subkey bound for signing, or
-// nil; the library makes an encryption subkey with every key, which
+// nil. The library makes an encryption subkey with every key, which
 // is not it.
 func signingSubkey(e *openpgp.Entity) *openpgp.Subkey {
 	for i := range e.Subkeys {
@@ -625,14 +625,14 @@ func fingerprintHex(b []byte) string {
 	return string(out)
 }
 
-// OpenPGPOptions shape a signature away from what gpg writes for git;
-// each zero value is gpg's own.
+// OpenPGPOptions shape a signature away from what gpg writes for git.
+// Each zero value is gpg's own.
 type OpenPGPOptions struct {
-	Hash                         crypto.Hash       // the signature's hash; 0 is the library's default
+	Hash                         crypto.Hash       // signature hash (0 is the library's default)
 	Text                         bool              // a text-mode signature, over the canonical text form
 	Headers                      map[string]string // armor header lines
-	SignedAt                     time.Time         // the signature's creation time; zero is now
-	SigLifetime                  time.Duration     // the signature's validity from its creation; zero is no expiry
+	SignedAt                     time.Time         // signature creation time (zero is now)
+	SigLifetime                  time.Duration     // signature validity from creation (zero is no expiry)
 	Trailing                     []byte            // bytes appended to the body after the signature packet
 	Second                       *OpenPGPKey       // a second key whose signature packet follows the first in the body
 	Forced                       bool              // the primary key signs whatever its validity at SignedAt, as no honest signer does
@@ -694,8 +694,8 @@ func (k *OpenPGPKey) SignatureOver(t testing.TB, payload []byte, o OpenPGPOption
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The library's armor ends at its footer line; gpg's, and git's
-	// object, end with a newline.
+	// The library's armor ends at its footer line, whereas gpg's and git's
+	// objects end with a newline.
 	return append(b.Bytes(), '\n')
 }
 
