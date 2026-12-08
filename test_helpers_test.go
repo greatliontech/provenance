@@ -171,8 +171,8 @@ func (v *virtualCA) generateLeafCert(t *testing.T, subject, issuer string) (*x50
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 		ExtraExtensions: []pkix.Extension{
-			{Id: oidFulcioIssuerV1, Value: []byte(issuer)},
-			{Id: oidFulcioIssuerV2, Value: issDER},
+			{Id: oidFulcioIssuerV1(), Value: []byte(issuer)},
+			{Id: oidFulcioIssuerV2(), Value: issDER},
 		},
 	}
 	if strings.Contains(subject, "://") {
@@ -234,7 +234,7 @@ func (v *virtualCA) generateLeafCert(t *testing.T, subject, issuer string) (*x50
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT, Value: asnList})
+	tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT(), Value: asnList})
 	leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, v.intermediate, &key.PublicKey, v.interKey)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func signDetachedCMSDER(t *testing.T, payload []byte, chain []*x509.Certificate,
 	t.Helper()
 	leaf := chain[0]
 	digest := sha256.Sum256(payload)
-	ctVal, err := asn1.Marshal(oidData)
+	ctVal, err := asn1.Marshal(oidData())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,14 +259,14 @@ func signDetachedCMSDER(t *testing.T, payload []byte, chain []*x509.Certificate,
 		t.Fatal(err)
 	}
 	a1, err := asn1.Marshal(cmsAttribute{
-		Type:   oidAttrContentType,
+		Type:   oidAttrContentType(),
 		Values: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: ctVal},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a2, err := asn1.Marshal(cmsAttribute{
-		Type:   oidAttrMsgDigest,
+		Type:   oidAttrMsgDigest(),
 		Values: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: mdVal},
 	})
 	if err != nil {
@@ -300,7 +300,7 @@ func signDetachedCMSDER(t *testing.T, payload []byte, chain []*x509.Certificate,
 		t.Fatal(err)
 	}
 	sha256Alg := pkix.AlgorithmIdentifier{
-		Algorithm:  oidDigestSHA256,
+		Algorithm:  oidDigestSHA256(),
 		Parameters: asn1.NullRawValue,
 	}
 	si := cmsSignerInfo{
@@ -313,7 +313,7 @@ func signDetachedCMSDER(t *testing.T, payload []byte, chain []*x509.Certificate,
 			IsCompound: true,
 			Bytes:      attrsBytes,
 		},
-		SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidECDSASHA256},
+		SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidECDSASHA256()},
 		Signature:          sigBytes,
 		UnsignedAttrs:      unsignedAttrs,
 	}
@@ -325,7 +325,7 @@ func signDetachedCMSDER(t *testing.T, payload []byte, chain []*x509.Certificate,
 			IsCompound: true,
 			Bytes:      mustMarshalASN1(t, sha256Alg),
 		},
-		EncapContentInfo: cmsEncapsulatedContentInfo{EContentType: oidData},
+		EncapContentInfo: cmsEncapsulatedContentInfo{EContentType: oidData()},
 		Certificates: asn1.RawValue{
 			Class:      asn1.ClassContextSpecific,
 			Tag:        0,
@@ -340,7 +340,7 @@ func encodeSignedDataDER(t *testing.T, sd *cmsSignedData) []byte {
 	t.Helper()
 	sdDER := mustMarshalASN1(t, *sd)
 	return mustMarshalASN1(t, cmsContentInfo{
-		ContentType: oidSignedData,
+		ContentType: oidSignedData(),
 		Content: asn1.RawValue{
 			Class:      asn1.ClassContextSpecific,
 			Tag:        0,
@@ -424,7 +424,7 @@ func joinTagRaw(payload, gpgsig, gpgsigSha256, inBody []byte) []byte {
 func marshalOtherNameSANExt(t *testing.T, name string, critical bool) pkix.Extension {
 	t.Helper()
 	onBytes, err := asn1.MarshalWithParams(fulcioOtherName{
-		ID:    oidFulcioOtherName,
+		ID:    oidFulcioOtherName(),
 		Value: name,
 	}, "tag:0")
 	if err != nil {
@@ -435,7 +435,7 @@ func marshalOtherNameSANExt(t *testing.T, name string, critical bool) pkix.Exten
 		t.Fatal(err)
 	}
 	return pkix.Extension{
-		Id:       oidSubjectAltName,
+		Id:       oidSubjectAltName(),
 		Critical: critical,
 		Value:    sans,
 	}

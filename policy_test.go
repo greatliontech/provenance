@@ -95,13 +95,8 @@ func TestVerifyObjectShapes(t *testing.T) {
 	})
 
 	t.Run("single commit header with concatenated armored blocks (wrong identity + matching Sigstore)", func(t *testing.T) {
-		raw1 := s.SignedCommit(t, leaf1, ecKey1, commitPayload, provenance.SHA256, provtest.TagOptions{})
-		raw2 := s.SignedCommit(t, leaf2, ecKey2, commitPayload, provenance.SHA256, provtest.TagOptions{})
-		// Extract both signatures via SignedTag on commitPayload:
 		sig1 := s.SignedTag(t, leaf1, ecKey1, commitPayload, provtest.TagOptions{})[len(commitPayload):]
 		sig2 := s.SignedTag(t, leaf2, ecKey2, commitPayload, provtest.TagOptions{})[len(commitPayload):]
-		_ = raw1
-		_ = raw2
 		concat := append(append([]byte(nil), sig1...), sig2...)
 		raw := provenance.JoinCommitRaw(commitPayload, nil, concat)
 		obj := provenance.Object{Kind: provenance.Commit, Format: provenance.SHA256, Raw: raw}

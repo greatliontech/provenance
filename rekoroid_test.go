@@ -130,6 +130,15 @@ func TestRekoroidGoldenFidelity(t *testing.T) {
 	}
 }
 
+func bindHashedRekordBody(ctx context.Context, e *rekorLogEntry, message, sig []byte, cert *x509.Certificate) error {
+	body, err := HashedRekordBody(ctx, message, sig, cert)
+	if err != nil {
+		return err
+	}
+	e.CanonicalizedBody = body
+	return nil
+}
+
 func toLogEntry(ctx context.Context, message []byte, sig []byte, cert *x509.Certificate, attrs []cmsAttribute) (*rekorLogEntry, error) {
 	out, err := entryFromAttrs(attrs)
 	if err != nil {
@@ -152,7 +161,7 @@ func TestEntryFromAttrs(t *testing.T) {
 		}
 	})
 	t.Run("attribute with invalid proto bytes fails", func(t *testing.T) {
-		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, []byte("not a proto"))
+		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry(), []byte("not a proto"))
 		if _, err := entryFromAttrs([]cmsAttribute{attr}); err == nil ||
 			!strings.Contains(err.Error(), "unmarshalling TransparencyLogEntry") {
 			t.Fatalf("entryFromAttrs(bad proto) = %v, want proto error", err)
@@ -166,15 +175,15 @@ func TestEntryFromAttrs(t *testing.T) {
 func TestUnmarshalAttribute(t *testing.T) {
 	t.Run("missing oid", func(t *testing.T) {
 		var b []byte
-		if err := unmarshalAttribute(nil, oidRekorTransparencyLogEntry, &b); err == nil ||
+		if err := unmarshalAttribute(nil, oidRekorTransparencyLogEntry(), &b); err == nil ||
 			!strings.Contains(err.Error(), "get oid") {
 			t.Fatalf("unmarshalAttribute(empty) = %v, want get-oid error", err)
 		}
 	})
 	t.Run("wrong ASN.1 type", func(t *testing.T) {
-		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, 42) // INTEGER, not OCTET STRING
+		attr := makeCMSAttribute(t, oidRekorTransparencyLogEntry(), 42) // INTEGER, not OCTET STRING
 		var b []byte
-		if err := unmarshalAttribute([]cmsAttribute{attr}, oidRekorTransparencyLogEntry, &b); err == nil ||
+		if err := unmarshalAttribute([]cmsAttribute{attr}, oidRekorTransparencyLogEntry(), &b); err == nil ||
 			!strings.Contains(err.Error(), "asn1.unmarshal") {
 			t.Fatalf("unmarshalAttribute(INTEGER) = %v, want asn1 error", err)
 		}

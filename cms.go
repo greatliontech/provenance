@@ -13,33 +13,33 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 )
 
-var errAttrNotFound = errors.New("attribute not found")
+const errAttrNotFound Error = "attribute not found"
 
-var (
-	oidData            = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
-	oidSignedData      = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
-	oidTSTInfo         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}
-	oidAttrContentType = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 3}
-	oidAttrMsgDigest   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}
-	oidAttrSigningCert = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 47}
+func oidData() asn1.ObjectIdentifier              { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1} }
+func oidSignedData() asn1.ObjectIdentifier        { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2} }
+func oidTSTInfo() asn1.ObjectIdentifier           { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4} }
+func oidAttrContentType() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 3} }
+func oidAttrMsgDigest() asn1.ObjectIdentifier     { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4} }
+func oidAttrSigningCertV1() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 12} }
+func oidAttrSigningCert() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 47} }
 
-	oidDigestSHA256 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
-	oidDigestSHA384 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
-	oidDigestSHA512 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
+func oidDigestSHA256() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1} }
+func oidDigestSHA384() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2} }
+func oidDigestSHA512() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3} }
 
-	oidPubKeyRSA     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
-	oidRSASHA256     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
-	oidRSASHA384     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12}
-	oidRSASHA512     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}
-	oidPubKeyECDSA   = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
-	oidECDSASHA256   = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}
-	oidECDSASHA384   = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}
-	oidECDSASHA512   = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}
-	oidPubKeyEd25519 = asn1.ObjectIdentifier{1, 3, 101, 112}
-)
+func oidPubKeyRSA() asn1.ObjectIdentifier     { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1} }
+func oidRSASHA256() asn1.ObjectIdentifier     { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11} }
+func oidRSASHA384() asn1.ObjectIdentifier     { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12} }
+func oidRSASHA512() asn1.ObjectIdentifier     { return asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13} }
+func oidPubKeyECDSA() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1} }
+func oidECDSASHA256() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2} }
+func oidECDSASHA384() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3} }
+func oidECDSASHA512() asn1.ObjectIdentifier   { return asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4} }
+func oidPubKeyEd25519() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{1, 3, 101, 112} }
 
 type cmsContentInfo struct {
 	ContentType asn1.ObjectIdentifier
@@ -93,11 +93,11 @@ type essCertIDv2 struct {
 
 func hashFromOID(oid asn1.ObjectIdentifier) (crypto.Hash, error) {
 	switch {
-	case oid.Equal(oidDigestSHA256):
+	case oid.Equal(oidDigestSHA256()):
 		return crypto.SHA256, nil
-	case oid.Equal(oidDigestSHA384):
+	case oid.Equal(oidDigestSHA384()):
 		return crypto.SHA384, nil
-	case oid.Equal(oidDigestSHA512):
+	case oid.Equal(oidDigestSHA512()):
 		return crypto.SHA512, nil
 	default:
 		return 0, fmt.Errorf("unsupported digest OID %v", oid)
@@ -110,47 +110,47 @@ func sigHashFromAlgorithms(digestOID, sigOID asn1.ObjectIdentifier, pub crypto.P
 		return 0, err
 	}
 	switch {
-	case sigOID.Equal(oidPubKeyECDSA):
+	case sigOID.Equal(oidPubKeyECDSA()):
 		if _, ok := pub.(*ecdsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires ECDSA public key, got %T", sigOID, pub)
 		}
 		return dh, nil
-	case sigOID.Equal(oidPubKeyRSA):
+	case sigOID.Equal(oidPubKeyRSA()):
 		if _, ok := pub.(*rsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires RSA public key, got %T", sigOID, pub)
 		}
 		return dh, nil
-	case sigOID.Equal(oidPubKeyEd25519):
+	case sigOID.Equal(oidPubKeyEd25519()):
 		if _, ok := pub.(ed25519.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires Ed25519 public key, got %T", sigOID, pub)
 		}
 		return 0, nil
-	case sigOID.Equal(oidECDSASHA256):
+	case sigOID.Equal(oidECDSASHA256()):
 		if _, ok := pub.(*ecdsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires ECDSA public key, got %T", sigOID, pub)
 		}
 		return crypto.SHA256, nil
-	case sigOID.Equal(oidECDSASHA384):
+	case sigOID.Equal(oidECDSASHA384()):
 		if _, ok := pub.(*ecdsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires ECDSA public key, got %T", sigOID, pub)
 		}
 		return crypto.SHA384, nil
-	case sigOID.Equal(oidECDSASHA512):
+	case sigOID.Equal(oidECDSASHA512()):
 		if _, ok := pub.(*ecdsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires ECDSA public key, got %T", sigOID, pub)
 		}
 		return crypto.SHA512, nil
-	case sigOID.Equal(oidRSASHA256):
+	case sigOID.Equal(oidRSASHA256()):
 		if _, ok := pub.(*rsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires RSA public key, got %T", sigOID, pub)
 		}
 		return crypto.SHA256, nil
-	case sigOID.Equal(oidRSASHA384):
+	case sigOID.Equal(oidRSASHA384()):
 		if _, ok := pub.(*rsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires RSA public key, got %T", sigOID, pub)
 		}
 		return crypto.SHA384, nil
-	case sigOID.Equal(oidRSASHA512):
+	case sigOID.Equal(oidRSASHA512()):
 		if _, ok := pub.(*rsa.PublicKey); !ok {
 			return 0, fmt.Errorf("CMS signature OID %v requires RSA public key, got %T", sigOID, pub)
 		}
@@ -170,7 +170,7 @@ func parseSignedData(der []byte) (*cmsSignedData, error) {
 		}
 		return nil, fmt.Errorf("provenance: parse CMS: %w", err)
 	}
-	if !ci.ContentType.Equal(oidSignedData) {
+	if !ci.ContentType.Equal(oidSignedData()) {
 		return nil, fmt.Errorf("provenance: CMS signed-data: unexpected content type %v", ci.ContentType)
 	}
 	if ci.Content.Class != asn1.ClassContextSpecific || ci.Content.Tag != 0 || !ci.Content.IsCompound {
@@ -337,33 +337,51 @@ func unmarshalAttribute(attrs []cmsAttribute, oid asn1.ObjectIdentifier, target 
 	return nil
 }
 
-func verifyESSCertIDv2(attrs []cmsAttribute, signer *x509.Certificate) error {
-	rv, err := singleAttrValueBytes(attrs, oidAttrSigningCert)
+func verifyESSCertIDv2Presence(attrs []cmsAttribute, signer *x509.Certificate) (bool, error) {
+	rv, err := singleAttrValueBytes(attrs, oidAttrSigningCert())
 	if err != nil {
 		if errors.Is(err, errAttrNotFound) {
-			// SigningCertificateV2 is optional on gitsign CMS signatures.
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("SigningCertificateV2 attribute: %w", err)
+		return false, fmt.Errorf("SigningCertificateV2 attribute: %w", err)
 	}
 	var sc essSigningCertificateV2
 	rest, err := asn1.Unmarshal(rv.FullBytes, &sc)
 	if err != nil || len(rest) != 0 || len(sc.Certs) == 0 {
-		return errors.New("malformed SigningCertificateV2 attribute")
+		return false, errors.New("malformed SigningCertificateV2 attribute")
 	}
 	h := crypto.SHA256
 	if len(sc.Certs[0].HashAlgorithm.Algorithm) > 0 {
 		h, err = hashFromOID(sc.Certs[0].HashAlgorithm.Algorithm)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	want, err := hashBytes(h, signer.Raw)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if subtle.ConstantTimeCompare(want, sc.Certs[0].CertHash) != 1 {
-		return errors.New("SigningCertificateV2 hash does not match signer certificate")
+		return false, errors.New("SigningCertificateV2 hash does not match signer certificate")
+	}
+	return true, nil
+}
+
+func verifyESSCertIDv2(attrs []cmsAttribute, signer *x509.Certificate) error {
+	_, err := verifyESSCertIDv2Presence(attrs, signer)
+	return err
+}
+
+func verifySigningCertAttrs(attrs []cmsAttribute, signer *x509.Certificate, required bool) error {
+	hasV2, err := verifyESSCertIDv2Presence(attrs, signer)
+	if err != nil {
+		return err
+	}
+	if required && !hasV2 {
+		if _, err := singleAttrValueBytes(attrs, oidAttrSigningCertV1()); !errors.Is(err, errAttrNotFound) {
+			return errors.New("RFC 3161 TimeStampToken uses SHA-1 SigningCertificate without SigningCertificateV2")
+		}
+		return errors.New("CMS signature missing required SigningCertificateV2 attribute")
 	}
 	return nil
 }
@@ -373,91 +391,96 @@ func verifyESSCertIDv2(attrs []cmsAttribute, signer *x509.Certificate) error {
 // (detached=false), returning the verified signer certificate, the encapsulated
 // content bytes, and the embedded X.509 certificates.
 func verifyCMS(der, externalPayload []byte, detached bool, wantContentType asn1.ObjectIdentifier, fallbackCerts []*x509.Certificate) (*x509.Certificate, []byte, []*x509.Certificate, error) {
+	signer, content, embeddedCerts, _, _, err := verifyCMSDetailed(der, externalPayload, detached, wantContentType, fallbackCerts)
+	return signer, content, embeddedCerts, err
+}
+
+func verifyCMSDetailed(der, externalPayload []byte, detached bool, wantContentType asn1.ObjectIdentifier, fallbackCerts []*x509.Certificate) (*x509.Certificate, []byte, []*x509.Certificate, []byte, cmsSignerInfo, error) {
 	sd, err := parseSignedData(der)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	if len(sd.SignerInfos) == 0 {
-		return nil, nil, nil, errors.New("no signers in signature")
+		return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("no signers in signature")
 	}
 	if len(sd.SignerInfos) != 1 {
-		return nil, nil, nil, fmt.Errorf("%d signers in signature, want 1", len(sd.SignerInfos))
+		return nil, nil, nil, nil, cmsSignerInfo{}, fmt.Errorf("%d signers in signature, want 1", len(sd.SignerInfos))
 	}
 	if !sd.EncapContentInfo.EContentType.Equal(wantContentType) {
-		return nil, nil, nil, fmt.Errorf("unexpected CMS content type %v, want %v", sd.EncapContentInfo.EContentType, wantContentType)
+		return nil, nil, nil, nil, cmsSignerInfo{}, fmt.Errorf("unexpected CMS content type %v, want %v", sd.EncapContentInfo.EContentType, wantContentType)
 	}
 	var content []byte
 	if detached {
 		if len(sd.EncapContentInfo.EContent.FullBytes) != 0 {
-			return nil, nil, nil, errors.New("detached CMS signature carries embedded content")
+			return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("detached CMS signature carries embedded content")
 		}
 		content = externalPayload
 	} else {
 		if sd.EncapContentInfo.EContent.Class != asn1.ClassContextSpecific || sd.EncapContentInfo.EContent.Tag != 0 || !sd.EncapContentInfo.EContent.IsCompound || len(sd.EncapContentInfo.EContent.Bytes) == 0 {
-			return nil, nil, nil, errors.New("attached CMS signature carries no content")
+			return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("attached CMS signature carries no content")
 		}
 		rest, err := asn1.Unmarshal(sd.EncapContentInfo.EContent.Bytes, &content)
 		if err != nil || len(rest) != 0 {
-			return nil, nil, nil, errors.New("malformed encapsulated CMS content")
+			return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("malformed encapsulated CMS content")
 		}
 	}
 
 	embeddedCerts, err := sd.x509Certificates()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	candidateCerts := embeddedCerts
-	if len(candidateCerts) == 0 {
-		candidateCerts = fallbackCerts
+	if len(fallbackCerts) > 0 {
+		candidateCerts = append(slices.Clone(embeddedCerts), fallbackCerts...)
 	}
 	if len(candidateCerts) == 0 {
-		return nil, nil, nil, errors.New("no certificates in CMS signature")
+		return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("no certificates in CMS signature")
 	}
 
 	si := &sd.SignerInfos[0]
 	signer, err := si.findCertificate(candidateCerts)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 
 	digestHash, err := hashFromOID(si.DigestAlgorithm.Algorithm)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	sigHash, err := sigHashFromAlgorithms(si.DigestAlgorithm.Algorithm, si.SignatureAlgorithm.Algorithm, signer.PublicKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 
 	signedBytes, signedAttrs, err := si.marshaledSignedAttrs()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	var attrCT asn1.ObjectIdentifier
-	if err := unmarshalAttribute(signedAttrs, oidAttrContentType, &attrCT); err != nil {
-		return nil, nil, nil, fmt.Errorf("content-type attribute: %w", err)
+	if err := unmarshalAttribute(signedAttrs, oidAttrContentType(), &attrCT); err != nil {
+		return nil, nil, nil, nil, cmsSignerInfo{}, fmt.Errorf("content-type attribute: %w", err)
 	}
 	if !attrCT.Equal(wantContentType) {
-		return nil, nil, nil, fmt.Errorf("signed content-type %v does not match %v", attrCT, wantContentType)
+		return nil, nil, nil, nil, cmsSignerInfo{}, fmt.Errorf("signed content-type %v does not match %v", attrCT, wantContentType)
 	}
 	var attrDigest []byte
-	if err := unmarshalAttribute(signedAttrs, oidAttrMsgDigest, &attrDigest); err != nil {
-		return nil, nil, nil, fmt.Errorf("message-digest attribute: %w", err)
+	if err := unmarshalAttribute(signedAttrs, oidAttrMsgDigest(), &attrDigest); err != nil {
+		return nil, nil, nil, nil, cmsSignerInfo{}, fmt.Errorf("message-digest attribute: %w", err)
 	}
 	computedDigest, err := hashBytes(digestHash, content)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	if subtle.ConstantTimeCompare(computedDigest, attrDigest) != 1 {
-		return nil, nil, nil, errors.New("invalid message digest")
+		return nil, nil, nil, nil, cmsSignerInfo{}, errors.New("invalid message digest")
 	}
-	if err := verifyESSCertIDv2(signedAttrs, signer); err != nil {
-		return nil, nil, nil, err
+	if err := verifySigningCertAttrs(signedAttrs, signer, wantContentType.Equal(oidTSTInfo())); err != nil {
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
 	if err := verifyPublicKeySignature(signer.PublicKey, signedBytes, si.Signature, sigHash, false); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, cmsSignerInfo{}, err
 	}
-	return signer, content, embeddedCerts, nil
+	return signer, content, embeddedCerts, signedBytes, *si, nil
 }
 
 // RFC 3161 Time-Stamp Protocol (TSP) structures.
@@ -514,9 +537,13 @@ func parseTSTInfo(der []byte) (parsedTSTInfo, error) {
 	if err != nil || serial == nil {
 		return parsedTSTInfo{}, errors.New("malformed TSTInfo serialNumber")
 	}
+	var rawGenTime asn1.RawValue
+	cur, err = asn1.Unmarshal(cur, &rawGenTime)
+	if err != nil || rawGenTime.Class != asn1.ClassUniversal || rawGenTime.Tag != asn1.TagGeneralizedTime || rawGenTime.IsCompound {
+		return parsedTSTInfo{}, errors.New("malformed TSTInfo genTime")
+	}
 	var genTime time.Time
-	cur, err = asn1.Unmarshal(cur, &genTime)
-	if err != nil || genTime.IsZero() {
+	if rest, err := asn1.Unmarshal(rawGenTime.FullBytes, &genTime); err != nil || len(rest) != 0 || genTime.IsZero() {
 		return parsedTSTInfo{}, errors.New("malformed TSTInfo genTime")
 	}
 
@@ -583,7 +610,7 @@ func verifyRFC3161Timestamp(tsrBytes, artifact []byte, tsa *timestampAuthority, 
 	if tsa.Leaf != nil {
 		fallback = []*x509.Certificate{tsa.Leaf}
 	}
-	signer, tstBytes, embeddedCerts, err := verifyCMS(resp.TimeStampToken.FullBytes, nil, false, oidTSTInfo, fallback)
+	signer, tstBytes, embeddedCerts, err := verifyCMS(resp.TimeStampToken.FullBytes, nil, false, oidTSTInfo(), fallback)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("RFC 3161 TimeStampToken CMS: %w", err)
 	}
@@ -609,8 +636,7 @@ func verifyRFC3161Timestamp(tsrBytes, artifact []byte, tsa *timestampAuthority, 
 		return time.Time{}, errors.New("RFC 3161 message imprint does not match signature")
 	}
 
-	roots := x509.NewCertPool()
-	roots.AddCert(tsa.Root)
+	roots := tsa.rootCertPool()
 	intermediates := x509.NewCertPool()
 	for _, ic := range tsa.Intermediates {
 		if ic != nil {
@@ -668,8 +694,9 @@ func verifyTSALeafEKU(leaf *x509.Certificate) error {
 	}
 	criticalEKU := false
 	ekuCount := 0
+	oidEKU := oidExtKeyUsage()
 	for _, ext := range leaf.Extensions {
-		if ext.Id.Equal(oidExtKeyUsage) {
+		if ext.Id.Equal(oidEKU) {
 			ekuCount++
 			criticalEKU = ext.Critical
 		}

@@ -16,12 +16,10 @@ import (
 	"time"
 )
 
-var (
-	oidExtensionCTSCT    = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2}
-	oidExtensionCTPoison = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 3}
-	oidExtKeyUsage       = asn1.ObjectIdentifier{2, 5, 29, 37}
-	oidCTPrecertSigning  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 4}
-)
+func oidExtensionCTSCT() asn1.ObjectIdentifier    { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2} }
+func oidExtensionCTPoison() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 3} }
+func oidExtKeyUsage() asn1.ObjectIdentifier       { return asn1.ObjectIdentifier{2, 5, 29, 37} }
+func oidCTPrecertSigning() asn1.ObjectIdentifier  { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 4} }
 
 type parsedSCT struct {
 	Version    uint8
@@ -39,8 +37,9 @@ func parseSCTsFromCertificate(leaf *x509.Certificate) ([]parsedSCT, error) {
 	}
 	var extVal []byte
 	found := false
+	oidSCT := oidExtensionCTSCT()
 	for _, ext := range leaf.Extensions {
-		if ext.Id.Equal(oidExtensionCTSCT) {
+		if ext.Id.Equal(oidSCT) {
 			if found {
 				return nil, errors.New("duplicate SCT list extensions in certificate")
 			}
@@ -158,6 +157,7 @@ func buildPrecertTBS(rawTBS, overrideIssuerRaw []byte) ([]byte, error) {
 			}
 			var keptExts []byte
 			extCur := extSeq.Bytes
+			oidSCT := oidExtensionCTSCT()
 			for len(extCur) > 0 {
 				var extRaw asn1.RawValue
 				extCur, err = asn1.Unmarshal(extCur, &extRaw)
@@ -168,7 +168,7 @@ func buildPrecertTBS(rawTBS, overrideIssuerRaw []byte) ([]byte, error) {
 				if _, err := asn1.Unmarshal(extRaw.Bytes, &extOID); err != nil {
 					return nil, errors.New("malformed X.509 extension OID")
 				}
-				if extOID.Equal(oidExtensionCTSCT) {
+				if extOID.Equal(oidSCT) {
 					removedSCT = true
 					continue
 				}
@@ -214,19 +214,21 @@ func isCTPrecertSigningCert(c *x509.Certificate) bool {
 	if c == nil {
 		return false
 	}
+	oidPrecert := oidCTPrecertSigning()
 	for _, u := range c.UnknownExtKeyUsage {
-		if u.Equal(oidCTPrecertSigning) {
+		if u.Equal(oidPrecert) {
 			return true
 		}
 	}
+	oidEKU := oidExtKeyUsage()
 	for _, ext := range c.Extensions {
-		if !ext.Id.Equal(oidExtKeyUsage) {
+		if !ext.Id.Equal(oidEKU) {
 			continue
 		}
 		var oids []asn1.ObjectIdentifier
 		if rest, err := asn1.Unmarshal(ext.Value, &oids); err == nil && len(rest) == 0 {
 			for _, oid := range oids {
-				if oid.Equal(oidCTPrecertSigning) {
+				if oid.Equal(oidPrecert) {
 					return true
 				}
 			}

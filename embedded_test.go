@@ -62,14 +62,14 @@ func TestHasEmbeddedRekor(t *testing.T) {
 		leaf, key := vs.generateLeafCert(t, testSubject, testIssuer)
 		payload := minimalCommitPayload()
 
-		intAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, 42)
+		intAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry(), 42)
 		badDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, []cmsAttribute{intAttr})
 		badPEM := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: badDER})
 		if got, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(payload, badPEM, nil)}); err == nil || got {
 			t.Fatalf("HasEmbeddedRekor(non-octet-string attr) = (%v, %v), want (false, err)", got, err)
 		}
 
-		octAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry, []byte("x"))
+		octAttr := makeCMSAttribute(t, oidRekorTransparencyLogEntry(), []byte("x"))
 		dupDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, []cmsAttribute{octAttr, octAttr})
 		dupPEM := pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: dupDER})
 		if got, err := HasEmbeddedRekor(Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(payload, dupPEM, nil)}); err == nil || got {

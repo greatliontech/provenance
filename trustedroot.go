@@ -38,19 +38,43 @@ type transparencyLog struct {
 
 type fulcioAuthority struct {
 	Root                *x509.Certificate
+	rootPool            *x509.CertPool
 	Intermediates       []*x509.Certificate
 	ValidityPeriodStart time.Time
 	ValidityPeriodEnd   time.Time
 	URI                 string
 }
 
+func (ca *fulcioAuthority) rootCertPool() *x509.CertPool {
+	if ca.rootPool != nil {
+		return ca.rootPool
+	}
+	roots := x509.NewCertPool()
+	if ca.Root != nil {
+		roots.AddCert(ca.Root)
+	}
+	return roots
+}
+
 type timestampAuthority struct {
 	Root                *x509.Certificate
+	rootPool            *x509.CertPool
 	Intermediates       []*x509.Certificate
 	Leaf                *x509.Certificate
 	ValidityPeriodStart time.Time
 	ValidityPeriodEnd   time.Time
 	URI                 string
+}
+
+func (tsa *timestampAuthority) rootCertPool() *x509.CertPool {
+	if tsa.rootPool != nil {
+		return tsa.rootPool
+	}
+	roots := x509.NewCertPool()
+	if tsa.Root != nil {
+		roots.AddCert(tsa.Root)
+	}
+	return roots
 }
 
 // TrustedRoot is a pinned sigstore TUF trusted root plus the digest of
@@ -238,6 +262,9 @@ func parseTransparencyLogsJSON(instances []transparencyLogInstanceJSON, label st
 			return nil, fmt.Errorf("%s publicKey (%s): %w", label, inst.BaseURL, err)
 		}
 		hexID := hex.EncodeToString(keyID)
+		if _, dup := out[hexID]; dup {
+			return nil, fmt.Errorf("duplicate %s logId.keyId %s", label, hexID)
+		}
 		out[hexID] = &transparencyLog{
 			BaseURL:             inst.BaseURL,
 			ID:                  keyID,
@@ -299,7 +326,8 @@ func parseTrustedPublicKey(raw []byte, details string) (crypto.PublicKey, crypto
 			return nil, 0, false, err
 		}
 		rk, ok := pub.(*rsa.PublicKey)
-		if !ok || rk.N.BitLen() < pkixRSAMinimumBits {
+		wantBits := expectedRSABitLen(details)
+		if !ok || rk.N == nil || rk.N.BitLen() != wantBits {
 			return nil, 0, false, fmt.Errorf("invalid RSA public key for %s", details)
 		}
 		return rk, crypto.SHA256, false, nil
@@ -309,7 +337,8 @@ func parseTrustedPublicKey(raw []byte, details string) (crypto.PublicKey, crypto
 			return nil, 0, false, err
 		}
 		rk, ok := pub.(*rsa.PublicKey)
-		if !ok || rk.N.BitLen() < pkixRSAMinimumBits {
+		wantBits := expectedRSABitLen(details)
+		if !ok || rk.N == nil || rk.N.BitLen() != wantBits {
 			return nil, 0, false, fmt.Errorf("invalid RSA-PSS public key for %s", details)
 		}
 		return rk, crypto.SHA256, true, nil
@@ -324,6 +353,19 @@ func parseTrustedPublicKey(raw []byte, details string) (crypto.PublicKey, crypto
 		return rk, crypto.SHA256, false, nil
 	default:
 		return nil, 0, false, fmt.Errorf("unsupported keyDetails %q", details)
+	}
+}
+
+func expectedRSABitLen(details string) int {
+	switch details {
+	case "PKIX_RSA_PKCS1V15_2048_SHA256", "PKIX_RSA_PSS_2048_SHA256":
+		return 2048
+	case "PKIX_RSA_PKCS1V15_3072_SHA256", "PKIX_RSA_PSS_3072_SHA256":
+		return 3072
+	case "PKIX_RSA_PKCS1V15_4096_SHA256", "PKIX_RSA_PSS_4096_SHA256":
+		return 4096
+	default:
+		return 0
 	}
 }
 
@@ -357,8 +399,12 @@ func parseFulcioAuthoritiesJSON(cas []certificateAuthorityJSON) ([]fulcioAuthori
 		if err != nil {
 			return nil, fmt.Errorf("certificateAuthority (%s) validFor: %w", ca.URI, err)
 		}
+		root := certs[len(certs)-1]
+		rootPool := x509.NewCertPool()
+		rootPool.AddCert(root)
 		out = append(out, fulcioAuthority{
-			Root:                certs[len(certs)-1],
+			Root:                root,
+			rootPool:            rootPool,
 			Intermediates:       certs[:len(certs)-1],
 			ValidityPeriodStart: start,
 			ValidityPeriodEnd:   end,
@@ -396,6 +442,10 @@ func parseTimestampAuthoritiesJSON(tsas []certificateAuthorityJSON) ([]*timestam
 			case i == len(certs)-1:
 				tsa.Root = c
 			}
+		}
+		if tsa.Root != nil {
+			tsa.rootPool = x509.NewCertPool()
+			tsa.rootPool.AddCert(tsa.Root)
 		}
 		out = append(out, tsa)
 	}
@@ -517,8 +567,7 @@ func (t *TrustedRoot) verifyFulcioChains(leaf *x509.Certificate, extra []*x509.C
 				continue
 			}
 		}
-		roots := x509.NewCertPool()
-		roots.AddCert(ca.Root)
+		roots := ca.rootCertPool()
 		intermediates := x509.NewCertPool()
 		for _, ic := range ca.Intermediates {
 			if ic != nil {

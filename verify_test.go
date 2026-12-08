@@ -301,7 +301,7 @@ func TestParseCMS(t *testing.T) {
 			t.Fatal(err)
 		}
 		der, err := asn1.Marshal(cmsContentInfo{
-			ContentType: oidData,
+			ContentType: oidData(),
 			Content:     asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner},
 		})
 		if err != nil {
@@ -313,7 +313,7 @@ func TestParseCMS(t *testing.T) {
 		}
 	})
 	t.Run("signed-data without signers fails", func(t *testing.T) {
-		sha256Alg := pkix.AlgorithmIdentifier{Algorithm: oidDigestSHA256, Parameters: asn1.NullRawValue}
+		sha256Alg := pkix.AlgorithmIdentifier{Algorithm: oidDigestSHA256(), Parameters: asn1.NullRawValue}
 		der := encodeSignedDataDER(t, &cmsSignedData{
 			Version: 1,
 			DigestAlgorithms: asn1.RawValue{
@@ -322,7 +322,7 @@ func TestParseCMS(t *testing.T) {
 				IsCompound: true,
 				Bytes:      mustMarshalASN1(t, sha256Alg),
 			},
-			EncapContentInfo: cmsEncapsulatedContentInfo{EContentType: oidData},
+			EncapContentInfo: cmsEncapsulatedContentInfo{EContentType: oidData()},
 		})
 		if _, err := parseCMS(der); err == nil ||
 			!strings.Contains(err.Error(), "no signers") {
@@ -340,11 +340,39 @@ func TestParseCMS(t *testing.T) {
 		}
 		sd.Certificates = asn1.RawValue{}
 		strippedDER := encodeSignedDataDER(t, sd)
-		if _, _, _, err := verifyCMS(strippedDER, payload, true, oidData, nil); err == nil ||
+		if _, _, _, err := verifyCMS(strippedDER, payload, true, oidData(), nil); err == nil ||
 			!strings.Contains(err.Error(), "no certificates in CMS signature") {
 			t.Fatalf("verifyCMS(empty certificates) = %v, want no-certificates error", err)
 		}
 	})
+}
+
+// parseSignerInfo and offlineRekorVerify are test helpers exercising
+// embedded transparency verification against raw CMS DER bytes.
+func parseSignerInfo(der []byte, leaf *x509.Certificate) (message, siSig []byte, attrs []cmsAttribute, err error) {
+	si, err := parseCMS(der)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if _, err := si.findCertificate([]*x509.Certificate{leaf}); err != nil {
+		return nil, nil, nil, fmt.Errorf("provenance: signer certificate mismatch: %w", err)
+	}
+	message, _, err = si.marshaledSignedAttrs()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("provenance: marshal signed attrs: %w", err)
+	}
+	return message, si.Signature, si.UnsignedAttrs, nil
+}
+
+func offlineRekorVerify(ctx context.Context, der []byte, leaf *x509.Certificate, tr *TrustedRoot) (*rekorLogEntry, error) {
+	message, siSig, attrs, err := parseSignerInfo(der, leaf)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := HashedRekordBody(ctx, message, siSig, leaf); err != nil {
+		return nil, err
+	}
+	return offlineRekorVerifyFromSignerInfo(ctx, message, cmsSignerInfo{Signature: siSig, UnsignedAttrs: attrs}, leaf, tr)
 }
 
 // TestParseSignerInfo pins the signer-extraction stage: parse failures
@@ -435,7 +463,7 @@ func TestOfflineRekorVerify(t *testing.T) {
 		}
 		var tlogAttr *cmsAttribute
 		for i, a := range fixSD.SignerInfos[0].UnsignedAttrs {
-			if a.Type.Equal(oidRekorTransparencyLogEntry) {
+			if a.Type.Equal(oidRekorTransparencyLogEntry()) {
 				tlogAttr = &fixSD.SignerInfos[0].UnsignedAttrs[i]
 				break
 			}

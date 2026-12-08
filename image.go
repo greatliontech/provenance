@@ -54,6 +54,7 @@ const (
 	inTotoStatementV1       = "https://in-toto.io/Statement/v1"
 	cosignSignPredicateType = "https://sigstore.dev/cosign/sign/v1"
 	simpleSigningType       = "cosign container image signature"
+	maxBundleTimestamps     = 32
 )
 
 type sigstoreBundleJSON struct {
@@ -141,7 +142,8 @@ func VerifyImage(ctx context.Context, digest string, carrier ImageCarrier, id Id
 	if err != nil {
 		return nil, err
 	}
-	if err := id.Validate(); err != nil {
+	cid, err := id.compile()
+	if err != nil {
 		return nil, err
 	}
 	if !tr.valid() {
@@ -155,7 +157,7 @@ func VerifyImage(ctx context.Context, digest string, carrier ImageCarrier, id Id
 	if err != nil {
 		return nil, err
 	}
-	subject, issuer, err := id.match(leaf)
+	subject, issuer, err := cid.match(leaf)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +175,7 @@ func VerifyImage(ctx context.Context, digest string, carrier ImageCarrier, id Id
 func verifyKeylessCarrier(ctx context.Context, carrier ImageCarrier, alg string, sum []byte, tr *TrustedRoot) (*x509.Certificate, time.Time, int64, error) {
 	switch c := carrier.(type) {
 	case SigstoreBundle:
-		return verifyBundle(c, alg, sum, tr)
+		return verifyBundle(ctx, c, alg, sum, tr)
 	case SimpleSigningEnvelope:
 		return verifyEnvelope(ctx, c, alg, sum, tr)
 	default:
@@ -218,25 +220,40 @@ func (b SigstoreBundle) hasSignedTimeMaterial() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if sb.VerificationMaterial == nil {
+	if sb.DSSEEnvelope == nil {
+		return false, errors.New("provenance: bundle content is not a DSSE envelope")
+	}
+	vm := sb.VerificationMaterial
+	if vm == nil {
 		return false, errors.New("provenance: bundle missing verificationMaterial")
 	}
-	if sb.VerificationMaterial.PublicKey != nil && (sb.VerificationMaterial.Certificate != nil || sb.VerificationMaterial.X509CertificateChain != nil) {
+	if vm.PublicKey != nil && (vm.Certificate != nil || vm.X509CertificateChain != nil) {
 		return false, errors.New("provenance: bundle verificationMaterial sets both publicKey and certificate material")
 	}
-	if sb.VerificationMaterial.PublicKey != nil {
+	if vm.PublicKey != nil {
 		return false, fmt.Errorf("%w: bundle carries a public key, not a keyless certificate", ErrSignatureKind)
 	}
-	for _, e := range sb.VerificationMaterial.TlogEntries {
+	if vm.Certificate != nil && vm.X509CertificateChain != nil {
+		return false, errors.New("provenance: bundle verificationMaterial sets both certificate and x509CertificateChain")
+	}
+	hasCert := (vm.Certificate != nil && strings.TrimSpace(vm.Certificate.RawBytes) != "") ||
+		(vm.X509CertificateChain != nil && len(vm.X509CertificateChain.Certificates) > 0 && strings.TrimSpace(vm.X509CertificateChain.Certificates[0].RawBytes) != "")
+	if !hasCert {
+		return false, errors.New("provenance: bundle carries no leaf certificate")
+	}
+	for _, e := range vm.TlogEntries {
 		if e.InclusionPromise != nil && e.InclusionPromise.SignedEntryTimestamp != "" {
-			if _, err := base64.StdEncoding.DecodeString(e.InclusionPromise.SignedEntryTimestamp); err != nil {
+			raw, err := base64.StdEncoding.DecodeString(e.InclusionPromise.SignedEntryTimestamp)
+			if err != nil {
 				return false, fmt.Errorf("provenance: bundle log entries: %w", err)
 			}
-			return true, nil
+			if len(raw) > 0 {
+				return true, nil
+			}
 		}
 	}
-	if sb.VerificationMaterial.TimestampVerificationData != nil {
-		for _, ts := range sb.VerificationMaterial.TimestampVerificationData.Rfc3161Timestamps {
+	if vm.TimestampVerificationData != nil {
+		for _, ts := range vm.TimestampVerificationData.Rfc3161Timestamps {
 			raw, err := base64.StdEncoding.DecodeString(ts.SignedTimestamp)
 			if err != nil {
 				return false, fmt.Errorf("provenance: bundle timestamps: %w", err)
@@ -256,7 +273,7 @@ func (e SimpleSigningEnvelope) hasSignedTimeMaterial() (bool, error) {
 	if len(e.Payload) == 0 || e.Signature == "" || e.Certificate == "" {
 		return false, errors.New("provenance: simple-signing envelope without a payload, a signature and a certificate is not a carrier")
 	}
-	return e.RekorBundle != "" || e.RFC3161Timestamp != "", nil
+	return strings.TrimSpace(e.RekorBundle) != "" || strings.TrimSpace(e.RFC3161Timestamp) != "", nil
 }
 
 func parseDigest(digest string) (alg string, sum []byte, err error) {
@@ -362,6 +379,9 @@ func extractBundleCerts(vm *bundleVerificationMaterialJS) (leaf *x509.Certificat
 	if vm.PublicKey != nil {
 		return nil, nil, fmt.Errorf("%w: bundle carries a public key, verified against pinned keys", ErrSignatureKind)
 	}
+	if vm.Certificate != nil && vm.X509CertificateChain != nil {
+		return nil, nil, errors.New("provenance: bundle verificationMaterial sets both certificate and x509CertificateChain")
+	}
 	if vm.Certificate != nil && vm.Certificate.RawBytes != "" {
 		der, err := base64.StdEncoding.DecodeString(vm.Certificate.RawBytes)
 		if err != nil {
@@ -383,10 +403,19 @@ func extractBundleCerts(vm *bundleVerificationMaterialJS) (leaf *x509.Certificat
 	return nil, nil, errors.New("provenance: bundle carries no leaf certificate")
 }
 
-func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (leaf *x509.Certificate, signedTime time.Time, logIndex int64, err error) {
+func verifyBundle(ctx context.Context, b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (leaf *x509.Certificate, signedTime time.Time, logIndex int64, err error) {
 	sb, err := parseBundleJSON(b.JSON)
 	if err != nil {
 		return nil, time.Time{}, 0, err
+	}
+	return verifyBundleParsed(ctx, sb, alg, sum, tr)
+}
+
+func verifyBundleParsed(ctx context.Context, sb *sigstoreBundleJSON, alg string, sum []byte, tr *TrustedRoot) (leaf *x509.Certificate, signedTime time.Time, logIndex int64, err error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, time.Time{}, 0, err
+		}
 	}
 	dssePayload, paeBytes, dsseSig, err := extractDSSEEnvelope(sb)
 	if err != nil {
@@ -420,7 +449,11 @@ func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (le
 	// Every carried RFC 3161 timestamp must verify against a pinned TSA.
 	var rawTS [][]byte
 	if sb.VerificationMaterial.TimestampVerificationData != nil {
-		for _, ts := range sb.VerificationMaterial.TimestampVerificationData.Rfc3161Timestamps {
+		tsEntries := sb.VerificationMaterial.TimestampVerificationData.Rfc3161Timestamps
+		if len(tsEntries) > maxBundleTimestamps {
+			return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle carries %d RFC 3161 timestamps, exceeding maximum %d", len(tsEntries), maxBundleTimestamps)
+		}
+		for _, ts := range tsEntries {
 			tb, err := base64.StdEncoding.DecodeString(ts.SignedTimestamp)
 			if err != nil {
 				return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle timestamp base64: %w", err)
@@ -428,7 +461,7 @@ func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (le
 			rawTS = append(rawTS, tb)
 		}
 	}
-	tsaTimes, err := verifyTimestamps(rawTS, dsseSig, tr)
+	tsaTimes, err := verifyTimestamps(ctx, rawTS, dsseSig, tr)
 	if err != nil {
 		return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle: %w", err)
 	}
@@ -449,6 +482,9 @@ func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (le
 	var tlogTime time.Time
 	isV2 := entry.Kind == "hashedrekord" && entry.Version == "0.0.2"
 	if isV2 {
+		if entry.LogIndex != entry.InclusionProof.LogIndex {
+			return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle Rekor v2 logIndex %d does not match inclusion proof logIndex %d", entry.LogIndex, entry.InclusionProof.LogIndex)
+		}
 		v2LeafHash, err := verifyBundleRekorV2Entry(entry, paeBytes, dsseSig, leaf)
 		if err != nil {
 			return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle Rekor v2 body: %w", err)
@@ -467,6 +503,8 @@ func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (le
 			if err != nil {
 				return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle SET: %w", err)
 			}
+		} else if entry.LogIndex != entry.InclusionProof.LogIndex {
+			return nil, time.Time{}, 0, fmt.Errorf("provenance: bundle Rekor logIndex %d does not match inclusion proof logIndex %d", entry.LogIndex, entry.InclusionProof.LogIndex)
 		}
 		v1LeafHash := merkleLeafHash(entry.CanonicalizedBody)
 		if err := verifyMerkleInclusion(entry.InclusionProof.LogIndex, entry.InclusionProof.TreeSize, v1LeafHash, entry.InclusionProof.Hashes, entry.InclusionProof.RootHash); err != nil {
@@ -513,9 +551,17 @@ func verifyBundle(b SigstoreBundle, alg string, sum []byte, tr *TrustedRoot) (le
 	return leaf, signedTime, entry.LogIndex, nil
 }
 
-func verifyTimestamps(ts [][]byte, sig []byte, tr *TrustedRoot) ([]time.Time, error) {
+func verifyTimestamps(ctx context.Context, ts [][]byte, sig []byte, tr *TrustedRoot) ([]time.Time, error) {
 	out := make([]time.Time, 0, len(ts))
 	for i, raw := range ts {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		if len(tr.timestampAuthorities) == 0 {
+			return nil, fmt.Errorf("timestamp %d of %d verifies against no pinned authority: trusted root has no timestamp authorities", i+1, len(ts))
+		}
 		var errs []error
 		verified := false
 		var verifiedTime time.Time
@@ -566,20 +612,19 @@ func verifyEnvelope(ctx context.Context, e SimpleSigningEnvelope, alg string, su
 		return fail("a payload, a signature, a certificate and a Rekor bundle are required: not this carrier")
 	}
 	sig, err := base64.StdEncoding.DecodeString(e.Signature)
-	if err != nil || len(sig) == 0 {
-		return fail("signature: %v", err)
+	if err != nil {
+		return fail("signature: %w", err)
+	}
+	if len(sig) == 0 {
+		return fail("signature is empty")
 	}
 	leaf, err = parseOnePEMCert(e.Certificate)
 	if err != nil {
 		return fail("certificate: %w", err)
 	}
-	sigHash := crypto.SHA256
-	if _, isEd := leaf.PublicKey.(ed25519.PublicKey); isEd {
-		sigHash = 0
-	}
 	// Verify signature over carried payload bytes BEFORE checking digest binding
-	// (REQ-image-digest-binding).
-	if err := verifyPublicKeySignature(leaf.PublicKey, e.Payload, sig, sigHash, false); err != nil {
+	// (REQ-image-digest-binding), matching hashedrekord/0.0.1's sha256 body hash.
+	if err := verifyPublicKeySignature(leaf.PublicKey, e.Payload, sig, hashedRekordSigHash(leaf.PublicKey), false); err != nil {
 		return fail("signature over the payload: %w", err)
 	}
 	if err := verifySimpleSigningPayloadDigest(e.Payload, alg, sum); err != nil {
@@ -590,13 +635,21 @@ func verifyEnvelope(ctx context.Context, e SimpleSigningEnvelope, alg string, su
 	if err := json.Unmarshal([]byte(e.RekorBundle), &rb); err != nil {
 		return fail("Rekor bundle: %w", err)
 	}
-	body, err := HashedRekordBody(ctx, e.Payload, sig, leaf)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, time.Time{}, 0, err
+		}
+	}
+	body, err := hashedRekordBodyUnchecked(e.Payload, sig, leaf)
 	if err != nil {
 		return fail("entry body: %w", err)
 	}
 	logID, err := hex.DecodeString(rb.Payload.LogID)
-	if err != nil || len(logID) == 0 {
-		return fail("Rekor bundle log identifier: %v", err)
+	if err != nil {
+		return fail("Rekor bundle log identifier: %w", err)
+	}
+	if len(logID) == 0 {
+		return fail("Rekor bundle log identifier is empty")
 	}
 	_, signedTime, err = verifyRekorSET(body, rb.Payload.IntegratedTime, rb.Payload.LogIndex, hex.EncodeToString(logID), rb.SignedEntryTimestamp, tr)
 	if err != nil {
@@ -615,13 +668,15 @@ func verifyEnvelope(ctx context.Context, e SimpleSigningEnvelope, alg string, su
 		if err := json.Unmarshal([]byte(e.RFC3161Timestamp), &ts); err != nil {
 			return fail("RFC 3161 timestamp: %w", err)
 		}
-		tsaTimes, err := verifyTimestamps([][]byte{ts.SignedRFC3161Timestamp}, sig, tr)
+		tsaTimes, err := verifyTimestamps(ctx, [][]byte{ts.SignedRFC3161Timestamp}, sig, tr)
 		if err != nil {
 			return fail("%w", err)
 		}
 		for _, tsaTime := range tsaTimes {
-			if err := judgeLeafAt(leaf, chain, tsaTime, tr); err != nil {
-				return fail("%w", err)
+			if !tsaTime.Equal(signedTime) {
+				if err := judgeLeafAt(leaf, chain, tsaTime, tr); err != nil {
+					return fail("%w", err)
+				}
 			}
 		}
 	}

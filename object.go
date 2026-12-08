@@ -3,6 +3,7 @@ package provenance
 import (
 	"bytes"
 	"fmt"
+	"slices"
 )
 
 // ObjectKind names the two signable git object kinds.
@@ -51,20 +52,28 @@ func (o Object) validate() error {
 	return nil
 }
 
-// signatureHeaders are the commit headers carrying a signature, by the
-// object format whose form each signs (git's hash-function-transition
-// rules): gpgsig the SHA-1 form, gpgsig-sha256 the SHA-256 form.
-var signatureHeaders = map[ObjectFormat]string{SHA1: "gpgsig", SHA256: "gpgsig-sha256"}
+// signatureHeader returns the commit header carrying a signature for format
+// (git's hash-function-transition rules): gpgsig for SHA-1, gpgsig-sha256 for
+// SHA-256.
+func signatureHeader(format ObjectFormat) string {
+	switch format {
+	case SHA1:
+		return "gpgsig"
+	case SHA256:
+		return "gpgsig-sha256"
+	default:
+		return ""
+	}
+}
 
-// signatureOpenings are the line openings git reads as the start of a
-// tag's in-body signature: the begin markers of the signature formats
-// git knows (git 2.55 gpg-interface.c, openpgp_sigs, x509_sigs and
-// ssh_sigs). A line opening with one opens a signature.
-var signatureOpenings = [][]byte{
-	[]byte("-----BEGIN PGP SIGNATURE-----"),
-	[]byte("-----BEGIN PGP MESSAGE-----"),
-	[]byte("-----BEGIN SIGNED MESSAGE-----"),
-	[]byte("-----BEGIN SSH SIGNATURE-----"),
+// hasSignatureOpening reports whether line opens with one of the in-body tag
+// signature markers git recognizes (git 2.55 gpg-interface.c: openpgp_sigs,
+// x509_sigs, and ssh_sigs).
+func hasSignatureOpening(line []byte) bool {
+	return bytes.HasPrefix(line, []byte("-----BEGIN PGP SIGNATURE-----")) ||
+		bytes.HasPrefix(line, []byte("-----BEGIN PGP MESSAGE-----")) ||
+		bytes.HasPrefix(line, []byte("-----BEGIN SIGNED MESSAGE-----")) ||
+		bytes.HasPrefix(line, []byte("-----BEGIN SSH SIGNATURE-----"))
 }
 
 func splitSignature(o Object) (payload, sig []byte, err error) {
@@ -86,7 +95,7 @@ func splitCommit(raw []byte, format ObjectFormat) (payload, sig []byte, err erro
 }
 
 func splitCommitHeaders(raw []byte, format ObjectFormat) (payload []byte, sigHeaders [][]byte, err error) {
-	header := []byte(signatureHeaders[format] + " ")
+	header := []byte(signatureHeader(format) + " ")
 	var inSignature, other bool
 	for rest := raw; len(rest) > 0; {
 		next := len(rest)
@@ -131,11 +140,8 @@ func splitTag(raw []byte) (payload, sig []byte, err error) {
 	match := len(raw)
 	for i := 0; i < len(raw); {
 		line := raw[i:]
-		for _, opening := range signatureOpenings {
-			if bytes.HasPrefix(line, opening) {
-				match = i
-				break
-			}
+		if hasSignatureOpening(line) {
+			match = i
 		}
 		if j := bytes.IndexByte(line, '\n'); j >= 0 {
 			i += j + 1
@@ -153,12 +159,18 @@ func splitTag(raw []byte) (payload, sig []byte, err error) {
 	return payload, raw[match:], nil
 }
 
+type sigHeaderBlock struct {
+	start, end int
+	held       bool
+}
+
 func removeSignatureHeaders(buf []byte) ([]byte, error) {
-	type block struct {
-		start, end int
-		held       bool
-	}
-	var blocks [2]block
+	payload, _, err := removeSignatureHeadersWithBlocks(buf)
+	return payload, err
+}
+
+func removeSignatureHeadersWithBlocks(buf []byte) ([]byte, [2]sigHeaderBlock, error) {
+	var blocks [2]sigHeaderBlock
 	current := 0
 	inSignature := false
 	for i := 0; i < len(buf); {
@@ -171,14 +183,12 @@ func removeSignatureHeaders(buf []byte) ([]byte, error) {
 		case inSignature && line[0] == ' ':
 			blocks[current].end = next
 		case bytes.HasPrefix(line, []byte("gpgsig")):
-			for _, format := range []ObjectFormat{SHA1, SHA256} {
-				if bytes.HasPrefix(line, []byte(signatureHeaders[format]+" ")) {
-					if current == len(blocks) {
-						return nil, fmt.Errorf("a third signature header, beyond the two git reads")
-					}
-					blocks[current] = block{start: i, end: next, held: true}
-					inSignature = true
+			if bytes.HasPrefix(line, []byte("gpgsig ")) || bytes.HasPrefix(line, []byte("gpgsig-sha256 ")) {
+				if current == len(blocks) {
+					return nil, blocks, fmt.Errorf("a third signature header, beyond the two git reads")
 				}
+				blocks[current] = sigHeaderBlock{start: i, end: next, held: true}
+				inSignature = true
 			}
 		default:
 			if line[0] == '\n' {
@@ -200,7 +210,17 @@ func removeSignatureHeaders(buf []byte) ([]byte, error) {
 		payload = append(payload, buf[from:b.start]...)
 		from = b.end
 	}
-	return append(payload, buf[from:]...), nil
+	return append(payload, buf[from:]...), blocks, nil
+}
+
+func removedBytesBefore(blocks [2]sigHeaderBlock, pos int) int {
+	removed := 0
+	for _, b := range blocks {
+		if b.held && b.end <= pos {
+			removed += b.end - b.start
+		}
+	}
+	return removed
 }
 
 type candidateSignature struct {
@@ -256,6 +276,69 @@ func extractArmorSpans(text []byte) (spans []armorSpan, clean bool) {
 	return spans, clean
 }
 
+// extractTrailingArmorSpans locates the longest clean trailing sequence of at
+// least two complete armored blocks in raw[bodyStart:] whose earliest block
+// starts with a recognized git tag signature opening, in a single linear
+// backward pass.
+func extractTrailingArmorSpans(raw []byte, bodyStart int) (start int, spans []armorSpan) {
+	pos := len(raw)
+	inBlock := false
+	var openLine, closeLine []byte
+	blockEnd := 0
+	var rev []armorSpan
+	for pos > bodyStart {
+		searchEnd := pos
+		if raw[pos-1] == '\n' {
+			searchEnd = pos - 1
+		}
+		lineStart := bodyStart
+		if idx := bytes.LastIndexByte(raw[bodyStart:searchEnd], '\n'); idx >= 0 {
+			lineStart = bodyStart + idx + 1
+		}
+		line := raw[lineStart:pos]
+		lineEnd := pos
+		pos = lineStart
+		trimmedCR := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+		if !inBlock {
+			if bytes.HasPrefix(trimmedCR, []byte(armorEnd)) && bytes.HasSuffix(trimmedCR, []byte(armorClose)) && len(trimmedCR) > len(armorEnd)+len(armorClose) {
+				label := trimmedCR[len(armorEnd) : len(trimmedCR)-len(armorClose)]
+				openLine = append(append([]byte(armorBegin), label...), []byte(armorClose)...)
+				closeLine = trimmedCR
+				blockEnd = lineEnd
+				inBlock = true
+			} else if len(bytes.Trim(line, asciiSpace)) != 0 {
+				break
+			}
+		} else {
+			if bytes.Equal(trimmedCR, openLine) {
+				rev = append(rev, armorSpan{
+					start: lineStart,
+					end:   blockEnd,
+					block: raw[lineStart:blockEnd],
+				})
+				inBlock = false
+			} else if bytes.HasPrefix(trimmedCR, []byte(armorBegin)) || bytes.Equal(trimmedCR, closeLine) {
+				break
+			}
+		}
+	}
+	slices.Reverse(rev)
+	first := 0
+	for first < len(rev) && !hasSignatureOpening(raw[rev[first].start:]) {
+		first++
+	}
+	rev = rev[first:]
+	if len(rev) < 2 {
+		return 0, nil
+	}
+	start = rev[0].start
+	for i := range rev {
+		rev[i].start -= start
+		rev[i].end -= start
+	}
+	return start, rev
+}
+
 // splitCandidateSignatures extracts all candidate (payload, signature) pairs
 // attached at o's form-specific signature location for existential evaluation
 // (REQ-verify-multi-object).
@@ -289,52 +372,32 @@ func splitCandidateSignatures(o Object) ([]candidateSignature, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Locate all line-initial signature openings in the tag body (after headers)
-	// and check whether a suffix of 2+ complete armored blocks ends the tag with
-	// only ASCII whitespace between/after them.
 	bodyStart := 0
 	if sep := bytes.Index(o.Raw, []byte("\n\n")); sep >= 0 {
 		bodyStart = sep + 2
 	}
-	var markerStarts []int
-	for i := bodyStart; i < len(o.Raw); {
-		line := o.Raw[i:]
-		for _, opening := range signatureOpenings {
-			if bytes.HasPrefix(line, opening) {
-				markerStarts = append(markerStarts, i)
-				break
-			}
-		}
-		if j := bytes.IndexByte(line, '\n'); j >= 0 {
-			i += j + 1
-		} else {
-			i = len(o.Raw)
+	start, spans := extractTrailingArmorSpans(o.Raw, bodyStart)
+	if len(spans) < 2 {
+		return []candidateSignature{{payload: lastPayload, sig: lastSig}}, nil
+	}
+	lastPrefixEnd := start + spans[len(spans)-1].start
+	stripped, blocks, err := removeSignatureHeadersWithBlocks(o.Raw[:lastPrefixEnd])
+	if err != nil {
+		return nil, fmt.Errorf("provenance: split tag: %w", err)
+	}
+	baseEnd := start - removedBytesBefore(blocks, start)
+	basePayload := stripped[:baseEnd:baseEnd]
+	out := make([]candidateSignature, 0, 2*len(spans)+1)
+	for i, sp := range spans {
+		out = append(out, candidateSignature{payload: basePayload, sig: sp.block})
+		if i > 0 {
+			pos := start + sp.start
+			prefixEnd := pos - removedBytesBefore(blocks, pos)
+			out = append(out, candidateSignature{payload: stripped[:prefixEnd:prefixEnd], sig: sp.block})
 		}
 	}
-	for _, start := range markerStarts {
-		spans, clean := extractArmorSpans(o.Raw[start:])
-		if !clean || len(spans) < 2 {
-			continue
-		}
-		basePayload, err := removeSignatureHeaders(o.Raw[:start])
-		if err != nil {
-			return nil, fmt.Errorf("provenance: split tag: %w", err)
-		}
-		out := make([]candidateSignature, 0, 2*len(spans))
-		for i, sp := range spans {
-			out = append(out, candidateSignature{payload: basePayload, sig: sp.block})
-			if i > 0 {
-				prefixPayload, err := removeSignatureHeaders(o.Raw[:start+sp.start])
-				if err != nil {
-					return nil, fmt.Errorf("provenance: split tag: %w", err)
-				}
-				out = append(out, candidateSignature{payload: prefixPayload, sig: sp.block})
-			}
-		}
-		if spans[len(spans)-1].end != len(o.Raw)-start {
-			out = append(out, candidateSignature{payload: lastPayload, sig: lastSig})
-		}
-		return out, nil
+	if spans[len(spans)-1].end != len(o.Raw)-start {
+		out = append(out, candidateSignature{payload: lastPayload, sig: lastSig})
 	}
-	return []candidateSignature{{payload: lastPayload, sig: lastSig}}, nil
+	return out, nil
 }

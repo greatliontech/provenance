@@ -286,7 +286,12 @@ func formatJCSNumber(lexeme string) (string, error) {
 		}
 	}
 	f, err := strconv.ParseFloat(lexeme, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+	if err != nil {
+		if !errors.Is(err, strconv.ErrRange) || f != 0 {
+			return "", fmt.Errorf("non-representable IEEE-754 number %q", lexeme)
+		}
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return "", fmt.Errorf("non-representable IEEE-754 number %q", lexeme)
 	}
 	if f == 0 {

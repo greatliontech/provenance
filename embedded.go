@@ -34,7 +34,7 @@ func HasEmbeddedRekor(obj Object) (bool, error) {
 		return false, err
 	}
 	var raw []byte
-	if err := unmarshalAttribute(si.UnsignedAttrs, oidRekorTransparencyLogEntry, &raw); err != nil {
+	if err := unmarshalAttribute(si.UnsignedAttrs, oidRekorTransparencyLogEntry(), &raw); err != nil {
 		if errors.Is(err, errAttrNotFound) {
 			return false, nil
 		}

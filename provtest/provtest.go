@@ -614,7 +614,30 @@ func (s *Sigstore) TimestampResponse(t testing.TB, artifact []byte, at time.Time
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokenDER := signCMS(t, infoDER, false, asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}, []*x509.Certificate{s.tsaLeaf}, s.tsaKey, nil, nil)
+	certHash := sha256.Sum256(s.tsaLeaf.Raw)
+	scv2DER, err := asn1.Marshal(struct {
+		Certs []struct {
+			CertHash []byte
+		} `asn1:"sequence"`
+	}{
+		Certs: []struct {
+			CertHash []byte
+		}{{CertHash: certHash[:]}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scv2AttrDER, err := asn1.Marshal(struct {
+		Type   asn1.ObjectIdentifier
+		Values asn1.RawValue `asn1:"set"`
+	}{
+		Type:   asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 47},
+		Values: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: scv2DER},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenDER := signCMS(t, infoDER, false, asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}, []*x509.Certificate{s.tsaLeaf}, s.tsaKey, nil, []asn1.RawValue{{FullBytes: scv2AttrDER}})
 	type pkiStatus struct {
 		Status int
 	}
@@ -710,6 +733,7 @@ type BundleOptions struct {
 	TwoSignatures, TwoEntries bool
 	TimestampBy               *Sigstore
 	ExtraTimestampBy          *Sigstore
+	TimestampAt               time.Time
 	Entry                     EntryOptions
 	MediaType                 string
 }
@@ -758,7 +782,10 @@ func (s *Sigstore) Bundle(t testing.TB, digest, subject, issuer string, o Bundle
 		if o.TimestampBy != nil {
 			by = o.TimestampBy
 		}
-		tsAt := o.Entry.IntegratedAt
+		tsAt := o.TimestampAt
+		if tsAt.IsZero() {
+			tsAt = o.Entry.IntegratedAt
+		}
 		tsr := by.TimestampResponse(t, sig, signedTimeFor(t, tsAt, leaf))
 		tsList := []map[string]any{{"signedTimestamp": base64.StdEncoding.EncodeToString(tsr)}}
 		if o.ExtraTimestampBy != nil {

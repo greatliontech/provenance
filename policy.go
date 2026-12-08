@@ -2,9 +2,11 @@ package provenance
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Policy states the signers a caller accepts for existential evaluation
@@ -33,23 +35,34 @@ type Policy struct {
 // Validate enforces Policy's structural contract before any
 // cryptographic verification runs (REQ-verify-policy-shape).
 func (p Policy) Validate() error {
+	_, err := p.compile()
+	return err
+}
+
+func (p Policy) compile() ([]compiledIdentity, error) {
 	if len(p.Identities) == 0 && len(p.Keys) == 0 {
-		return errors.New("provenance: provenance policy names neither identities nor pinned keys")
+		return nil, errors.New("provenance: provenance policy names neither identities nor pinned keys")
 	}
-	for i, id := range p.Identities {
-		if err := id.Validate(); err != nil {
-			return fmt.Errorf("provenance: provenance policy identity %d: %w", i, err)
+	var compiled []compiledIdentity
+	if len(p.Identities) > 0 {
+		compiled = make([]compiledIdentity, len(p.Identities))
+		for i, id := range p.Identities {
+			cid, err := id.compile()
+			if err != nil {
+				return nil, fmt.Errorf("provenance: provenance policy identity %d: %w", i, err)
+			}
+			compiled[i] = cid
 		}
-	}
-	if len(p.Identities) > 0 && !p.TrustedRoot.valid() {
-		return errors.New("provenance: provenance policy with identities requires an initialized trusted root")
+		if !p.TrustedRoot.valid() {
+			return nil, errors.New("provenance: provenance policy with identities requires an initialized trusted root")
+		}
 	}
 	for i, k := range p.Keys {
 		if !k.valid() {
-			return fmt.Errorf("provenance: provenance policy pinned key %d is uninitialized", i)
+			return nil, fmt.Errorf("provenance: provenance policy pinned key %d is uninitialized", i)
 		}
 	}
-	return nil
+	return compiled, nil
 }
 
 // Result is the proven outcome of VerifyObject or VerifyImageCarriers:
@@ -77,7 +90,8 @@ func VerifyObject(ctx context.Context, obj Object, policy Policy) (*Result, erro
 	if err := obj.validate(); err != nil {
 		return nil, err
 	}
-	if err := policy.Validate(); err != nil {
+	compiled, err := policy.compile()
+	if err != nil {
 		return nil, err
 	}
 	candidates, err := splitCandidateSignatures(obj)
@@ -102,7 +116,7 @@ func VerifyObject(ctx context.Context, obj Object, policy Policy) (*Result, erro
 		}
 		switch kind {
 		case Sigstore:
-			if len(policy.Identities) == 0 {
+			if len(compiled) == 0 {
 				errs = append(errs, fmt.Errorf("%w: policy accepts pinned keys only, got sigstore signature", ErrSignatureKind))
 				continue
 			}
@@ -111,8 +125,13 @@ func VerifyObject(ctx context.Context, obj Object, policy Policy) (*Result, erro
 				errs = append(errs, err)
 				continue
 			}
-			for _, id := range policy.Identities {
-				subject, issuer, mErr := id.match(leaf)
+			iss, subjects, err := certIdentity(leaf)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			for _, cid := range compiled {
+				subject, issuer, mErr := cid.matchExtracted(iss, subjects)
 				if mErr == nil {
 					vi.Subject, vi.Issuer = subject, issuer
 					return &Result{Identity: vi}, nil
@@ -141,7 +160,7 @@ func VerifyObject(ctx context.Context, obj Object, policy Policy) (*Result, erro
 // carriers verify against policy.Identities and policy.TrustedRoot, and
 // key-signed carriers verify against policy.Keys (PKIX). It returns on
 // the first carrier that cryptographically verifies over digest and
-// matches policy; unrelated, malformed, expired, wrong-digest, or
+// matches policy. Unrelated, malformed, expired, wrong-digest, or
 // unaccepted carriers never poison a valid match.
 func VerifyImageCarriers(ctx context.Context, digest string, carriers []ImageCarrier, policy Policy) (*Result, error) {
 	if ctx != nil {
@@ -153,7 +172,8 @@ func VerifyImageCarriers(ctx context.Context, digest string, carriers []ImageCar
 	if err != nil {
 		return nil, err
 	}
-	if err := policy.Validate(); err != nil {
+	compiled, err := policy.compile()
+	if err != nil {
 		return nil, err
 	}
 	if len(carriers) == 0 {
@@ -172,76 +192,103 @@ func VerifyImageCarriers(ctx context.Context, digest string, carriers []ImageCar
 			errs = append(errs, err)
 			continue
 		}
-		isKeySigned, err := isKeySignedCarrier(c)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if isKeySigned {
-			if len(policy.Keys) == 0 {
-				errs = append(errs, fmt.Errorf("%w: policy accepts keyless identities only, got key-signed carrier", ErrSignatureKind))
+		switch v := c.(type) {
+		case SigstoreBundle:
+			sb, err := parseBundleJSON(v.JSON)
+			if err != nil {
+				errs = append(errs, err)
 				continue
 			}
-			vk, err := VerifyImagePinned(digest, c, policy.Keys)
-			if err == nil {
-				return &Result{Key: vk}, nil
+			if sb.VerificationMaterial == nil {
+				errs = append(errs, errors.New("provenance: bundle missing verificationMaterial"))
+				continue
 			}
-			errs = append(errs, err)
-			continue
-		}
-		if len(policy.Identities) == 0 {
-			errs = append(errs, fmt.Errorf("%w: policy accepts pinned keys only, got keyless carrier", ErrSignatureKind))
-			continue
-		}
-		leaf, signedTime, logIndex, err := verifyKeylessCarrier(ctx, c, alg, sum, policy.TrustedRoot)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, id := range policy.Identities {
-			subject, issuer, mErr := id.match(leaf)
-			if mErr == nil {
-				return &Result{
-					Identity: &VerifiedIdentity{
-						Subject:             subject,
-						Issuer:              issuer,
-						CertFingerprint:     certFingerprint(leaf),
-						RekorLogIndex:       logIndex,
-						RekorIntegratedTime: signedTime.Unix(),
-						TrustedRootDigest:   policy.TrustedRoot.digest,
-						Digest:              canonicalDigest,
-					},
-				}, nil
+			if sb.VerificationMaterial.PublicKey != nil && (sb.VerificationMaterial.Certificate != nil || sb.VerificationMaterial.X509CertificateChain != nil) {
+				errs = append(errs, errors.New("provenance: bundle verificationMaterial sets both publicKey and certificate material"))
+				continue
 			}
-			errs = append(errs, mErr)
+			if sb.VerificationMaterial.PublicKey != nil {
+				if len(policy.Keys) == 0 {
+					errs = append(errs, fmt.Errorf("%w: policy accepts keyless identities only, got key-signed carrier", ErrSignatureKind))
+					continue
+				}
+				vk, err := verifyImageBundlePinnedParsed(sb, alg, sum, canonicalDigest, policy.Keys)
+				if err == nil {
+					return &Result{Key: vk}, nil
+				}
+				errs = append(errs, err)
+				continue
+			}
+			if len(compiled) == 0 {
+				errs = append(errs, fmt.Errorf("%w: policy accepts pinned keys only, got keyless carrier", ErrSignatureKind))
+				continue
+			}
+			leaf, signedTime, logIndex, err := verifyBundleParsed(ctx, sb, alg, sum, policy.TrustedRoot)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			res, mErrs := matchImageIdentity(leaf, signedTime, logIndex, canonicalDigest, compiled, policy.TrustedRoot)
+			if res != nil {
+				return res, nil
+			}
+			errs = append(errs, mErrs...)
+		case SimpleSigningEnvelope:
+			if len(v.Payload) > 0 && v.Signature != "" && v.Certificate == "" && v.Chain == "" {
+				if len(policy.Keys) == 0 {
+					errs = append(errs, fmt.Errorf("%w: policy accepts keyless identities only, got key-signed carrier", ErrSignatureKind))
+					continue
+				}
+				vk, err := verifyImageEnvelopePinned(v, alg, sum, canonicalDigest, policy.Keys)
+				if err == nil {
+					return &Result{Key: vk}, nil
+				}
+				errs = append(errs, err)
+				continue
+			}
+			if len(compiled) == 0 {
+				errs = append(errs, fmt.Errorf("%w: policy accepts pinned keys only, got keyless carrier", ErrSignatureKind))
+				continue
+			}
+			leaf, signedTime, logIndex, err := verifyEnvelope(ctx, v, alg, sum, policy.TrustedRoot)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			res, mErrs := matchImageIdentity(leaf, signedTime, logIndex, canonicalDigest, compiled, policy.TrustedRoot)
+			if res != nil {
+				return res, nil
+			}
+			errs = append(errs, mErrs...)
+		default:
+			errs = append(errs, fmt.Errorf("provenance: unsupported carrier %T", c))
 		}
 	}
 	return nil, fmt.Errorf("provenance: no image carrier satisfied policy: %w", errors.Join(errs...))
 }
 
-func isKeySignedCarrier(c ImageCarrier) (bool, error) {
-	switch v := c.(type) {
-	case SigstoreBundle:
-		sb, err := parseBundleJSON(v.JSON)
-		if err != nil {
-			return false, err
-		}
-		if sb.VerificationMaterial == nil {
-			return false, errors.New("provenance: bundle missing verificationMaterial")
-		}
-		if sb.VerificationMaterial.PublicKey != nil && (sb.VerificationMaterial.Certificate != nil || sb.VerificationMaterial.X509CertificateChain != nil) {
-			return false, errors.New("provenance: bundle verificationMaterial sets both publicKey and certificate material")
-		}
-		if sb.VerificationMaterial.PublicKey != nil {
-			return true, nil
-		}
-		return false, nil
-	case SimpleSigningEnvelope:
-		if len(v.Payload) > 0 && v.Signature != "" && v.Certificate == "" && v.Chain == "" {
-			return true, nil
-		}
-		return false, nil
-	default:
-		return false, fmt.Errorf("provenance: unsupported carrier %T", c)
+func matchImageIdentity(leaf *x509.Certificate, signedTime time.Time, logIndex int64, canonicalDigest string, compiled []compiledIdentity, tr *TrustedRoot) (*Result, []error) {
+	iss, subjects, err := certIdentity(leaf)
+	if err != nil {
+		return nil, []error{err}
 	}
+	var errs []error
+	for _, cid := range compiled {
+		subject, issuer, mErr := cid.matchExtracted(iss, subjects)
+		if mErr == nil {
+			return &Result{
+				Identity: &VerifiedIdentity{
+					Subject:             subject,
+					Issuer:              issuer,
+					CertFingerprint:     certFingerprint(leaf),
+					RekorLogIndex:       logIndex,
+					RekorIntegratedTime: signedTime.Unix(),
+					TrustedRootDigest:   tr.digest,
+					Digest:              canonicalDigest,
+				},
+			}, nil
+		}
+		errs = append(errs, mErr)
+	}
+	return nil, errs
 }

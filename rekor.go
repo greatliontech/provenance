@@ -15,18 +15,24 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/greatliontech/provenance/internal/jcs"
 )
 
+const maxMerkleProofHashes = 64
+
 func canonicalizeJSON(raw []byte) ([]byte, error) {
 	return jcs.Canonicalize(raw)
 }
 
-// oidRekorTransparencyLogEntry is the CMS unsigned attribute OID carrying a
-// serialized Rekor TransparencyLogEntry protobuf message.
-var oidRekorTransparencyLogEntry = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 3, 1}
+// oidRekorTransparencyLogEntry returns the CMS unsigned attribute OID carrying
+// a serialized Rekor TransparencyLogEntry protobuf message.
+func oidRekorTransparencyLogEntry() asn1.ObjectIdentifier {
+	return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 3, 1}
+}
 
 type rekorInclusionProof struct {
 	LogIndex   int64
@@ -74,7 +80,11 @@ func decodeProtoBytes(b []byte, fn func(field uint64, wire uint64, val []byte, n
 			if len(b) < 8 {
 				return errors.New("truncated 64-bit protobuf field")
 			}
+			val := b[:8]
 			b = b[8:]
+			if err := fn(field, wire, val, 0); err != nil {
+				return err
+			}
 		case 2: // length-delimited
 			l, m := binary.Uvarint(b)
 			if m <= 0 || l > uint64(len(b)-m) {
@@ -89,7 +99,11 @@ func decodeProtoBytes(b []byte, fn func(field uint64, wire uint64, val []byte, n
 			if len(b) < 4 {
 				return errors.New("truncated 32-bit protobuf field")
 			}
+			val := b[:4]
 			b = b[4:]
+			if err := fn(field, wire, val, 0); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unsupported protobuf wire type %d", wire)
 		}
@@ -105,16 +119,26 @@ func decodeTransparencyLogEntryProto(raw []byte) (*rekorLogEntry, error) {
 			out.LogIndex = int64(num)
 		case field == 2 && wire == 2:
 			return decodeProtoBytes(val, func(f, w uint64, v []byte, _ uint64) error {
-				if f == 1 && w == 2 {
+				if f == 1 {
+					if w != 2 {
+						return fmt.Errorf("logId field %d wire mismatch %d", f, w)
+					}
 					out.LogID = append([]byte(nil), v...)
 				}
 				return nil
 			})
 		case field == 3 && wire == 2:
 			return decodeProtoBytes(val, func(f, w uint64, v []byte, _ uint64) error {
-				if f == 1 && w == 2 {
+				switch f {
+				case 1:
+					if w != 2 {
+						return fmt.Errorf("kindVersion field %d wire mismatch %d", f, w)
+					}
 					out.Kind = string(v)
-				} else if f == 2 && w == 2 {
+				case 2:
+					if w != 2 {
+						return fmt.Errorf("kindVersion field %d wire mismatch %d", f, w)
+					}
 					out.Version = string(v)
 				}
 				return nil
@@ -123,26 +147,53 @@ func decodeTransparencyLogEntryProto(raw []byte) (*rekorLogEntry, error) {
 			out.IntegratedTime = int64(num)
 		case field == 5 && wire == 2:
 			return decodeProtoBytes(val, func(f, w uint64, v []byte, _ uint64) error {
-				if f == 1 && w == 2 {
+				if f == 1 {
+					if w != 2 {
+						return fmt.Errorf("inclusionPromise field %d wire mismatch %d", f, w)
+					}
 					out.SignedEntryTimestamp = append([]byte(nil), v...)
 				}
 				return nil
 			})
 		case field == 6 && wire == 2:
-			proof := &rekorInclusionProof{}
+			proof := out.InclusionProof
+			if proof == nil {
+				proof = &rekorInclusionProof{}
+			}
 			if err := decodeProtoBytes(val, func(f, w uint64, v []byte, u uint64) error {
-				switch {
-				case f == 1 && w == 0:
+				switch f {
+				case 1:
+					if w != 0 {
+						return fmt.Errorf("inclusionProof field %d wire mismatch %d", f, w)
+					}
 					proof.LogIndex = int64(u)
-				case f == 2 && w == 2:
+				case 2:
+					if w != 2 {
+						return fmt.Errorf("inclusionProof field %d wire mismatch %d", f, w)
+					}
 					proof.RootHash = append([]byte(nil), v...)
-				case f == 3 && w == 0:
+				case 3:
+					if w != 0 {
+						return fmt.Errorf("inclusionProof field %d wire mismatch %d", f, w)
+					}
 					proof.TreeSize = int64(u)
-				case f == 4 && w == 2:
+				case 4:
+					if w != 2 {
+						return fmt.Errorf("inclusionProof field %d wire mismatch %d", f, w)
+					}
+					if len(proof.Hashes) >= maxMerkleProofHashes {
+						return errors.New("inclusion proof has too many hashes")
+					}
 					proof.Hashes = append(proof.Hashes, append([]byte(nil), v...))
-				case f == 5 && w == 2:
+				case 5:
+					if w != 2 {
+						return fmt.Errorf("inclusionProof field %d wire mismatch %d", f, w)
+					}
 					return decodeProtoBytes(v, func(cf, cw uint64, cv []byte, _ uint64) error {
-						if cf == 1 && cw == 2 {
+						if cf == 1 {
+							if cw != 2 {
+								return fmt.Errorf("checkpoint field %d wire mismatch %d", cf, cw)
+							}
 							proof.Checkpoint = string(cv)
 						}
 						return nil
@@ -229,7 +280,7 @@ func encodeTransparencyLogEntryProto(e *rekorLogEntry) []byte {
 
 func entryFromAttrs(attrs []cmsAttribute) (*rekorLogEntry, error) {
 	var raw []byte
-	if err := unmarshalAttribute(attrs, oidRekorTransparencyLogEntry, &raw); err != nil {
+	if err := unmarshalAttribute(attrs, oidRekorTransparencyLogEntry(), &raw); err != nil {
 		return nil, fmt.Errorf("error unmarshalling attribute: %w", err)
 	}
 	entry, err := decodeTransparencyLogEntryProto(raw)
@@ -239,13 +290,14 @@ func entryFromAttrs(attrs []cmsAttribute) (*rekorLogEntry, error) {
 	return entry, nil
 }
 
-func bindHashedRekordBody(ctx context.Context, e *rekorLogEntry, message, sig []byte, cert *x509.Certificate) error {
-	body, err := HashedRekordBody(ctx, message, sig, cert)
-	if err != nil {
-		return err
+// hashedRekordSigHash returns the signature hash required to match
+// hashedrekord/0.0.1's "sha256" body algorithm (0 for Ed25519,
+// crypto.SHA256 for RSA and ECDSA including P-384 and P-521).
+func hashedRekordSigHash(pub crypto.PublicKey) crypto.Hash {
+	if _, ok := pub.(ed25519.PublicKey); ok {
+		return 0
 	}
-	e.CanonicalizedBody = body
-	return nil
+	return crypto.SHA256
 }
 
 // HashedRekordBody computes the canonical RFC 8785 Rekor HashedRekord v0.0.1
@@ -260,12 +312,15 @@ func HashedRekordBody(ctx context.Context, message, sig []byte, cert *x509.Certi
 	if cert == nil || len(cert.Raw) == 0 {
 		return nil, errors.New("error marshalling cert: nil certificate")
 	}
-	sigHash := crypto.SHA256
-	if _, isEd := cert.PublicKey.(ed25519.PublicKey); isEd {
-		sigHash = 0
-	}
-	if err := verifyPublicKeySignature(cert.PublicKey, message, sig, sigHash, false); err != nil {
+	if err := verifyPublicKeySignature(cert.PublicKey, message, sig, hashedRekordSigHash(cert.PublicKey), false); err != nil {
 		return nil, fmt.Errorf("error canonicalizing entry: %w", err)
+	}
+	return hashedRekordBodyUnchecked(message, sig, cert)
+}
+
+func hashedRekordBodyUnchecked(message, sig []byte, cert *x509.Certificate) ([]byte, error) {
+	if cert == nil || len(cert.Raw) == 0 {
+		return nil, errors.New("error marshalling cert: nil certificate")
 	}
 	sum := sha256.Sum256(message)
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
@@ -414,6 +469,7 @@ type jsonInt64 struct {
 func (j *jsonInt64) UnmarshalJSON(b []byte) error {
 	trimmed := bytes.TrimSpace(b)
 	if bytes.Equal(trimmed, []byte("null")) {
+		*j = jsonInt64{}
 		return nil
 	}
 	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
@@ -422,10 +478,14 @@ func (j *jsonInt64) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		if s == "" {
+			*j = jsonInt64{}
 			return nil
 		}
-		var n int64
-		if err := json.Unmarshal([]byte(s), &n); err != nil {
+		if strings.HasPrefix(s, "+") {
+			return fmt.Errorf("invalid int64 string %q: leading '+' forbidden", s)
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
 			return fmt.Errorf("invalid int64 string %q: %w", s, err)
 		}
 		j.Value = n
@@ -477,6 +537,9 @@ func (b bundleTLogEntryJSON) toRekorLogEntry() (*rekorLogEntry, error) {
 		rootHash, err := base64.StdEncoding.DecodeString(b.InclusionProof.RootHash)
 		if err != nil || len(rootHash) == 0 {
 			return nil, errors.New("bundle inclusion proof invalid rootHash")
+		}
+		if len(b.InclusionProof.Hashes) > maxMerkleProofHashes {
+			return nil, errors.New("bundle inclusion proof has too many hashes")
 		}
 		hashes := make([][]byte, 0, len(b.InclusionProof.Hashes))
 		for _, hs := range b.InclusionProof.Hashes {

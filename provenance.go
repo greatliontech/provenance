@@ -31,3 +31,8 @@
 // inclusion proofs, RFC 3161 timestamp tokens, DSSE/in-toto statements,
 // and RFC 8785 JCS canonicalization — is implemented directly in pure Go.
 package provenance
+
+// Error is a constant sentinel error returned by provenance verification.
+type Error string
+
+func (e Error) Error() string { return string(e) }

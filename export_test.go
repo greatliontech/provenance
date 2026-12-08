@@ -20,7 +20,7 @@ var (
 // JoinMultiHeaderCommitRaw inserts multiple signature headers of format's name
 // into payload so multi-header commits can be tested in external test packages.
 func JoinMultiHeaderCommitRaw(payload []byte, format ObjectFormat, sigs ...[]byte) []byte {
-	name := signatureHeaders[format]
+	name := signatureHeader(format)
 	var hdr bytes.Buffer
 	for _, sig := range sigs {
 		for i, line := range bytes.SplitAfter(sig, []byte("\n")) {

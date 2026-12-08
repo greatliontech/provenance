@@ -1,7 +1,9 @@
 package provenance_test
 
 import (
-	"crypto/dsa"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -30,13 +32,13 @@ func pinnedPKIX(t *testing.T, blocks ...string) []provenance.PinnedKey {
 	return out
 }
 
-func smallPKIXRSAPEM(t *testing.T) string {
+func rsaBitsPKIXPEM(t *testing.T, bits int) string {
 	t.Helper()
-	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 1024))
+	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), uint(bits)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.SetBit(n, 1023, 1)
+	n.SetBit(n, bits-1, 1)
 	n.SetBit(n, 0, 1)
 	spki, err := x509.MarshalPKIXPublicKey(&rsa.PublicKey{N: n, E: 65537})
 	if err != nil {
@@ -45,21 +47,28 @@ func smallPKIXRSAPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
 }
 
-func dsaPKIXPEM(t *testing.T) string {
+func ecdsaCurvePKIXPEM(t *testing.T, curve elliptic.Curve) string {
 	t.Helper()
-	var params dsa.Parameters
-	if err := dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160); err != nil {
+	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
-	priv := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
-	if err := dsa.GenerateKey(priv, rand.Reader); err != nil {
-		t.Fatal(err)
-	}
-	// ASN.1 SPKI for DSA: AlgorithmIdentifier { id-dsa, Dss-Parms } + BIT STRING y
 	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	if err != nil {
-		// Go's x509.MarshalPKIXPublicKey rejects DSA directly; craft non-SPKI DER under PUBLIC KEY label.
-		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x30, 0x03, 0x02, 0x01, 0x01}}))
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
+}
+
+func x25519PKIXPEM(t *testing.T) string {
+	t.Helper()
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(priv.PublicKey())
+	if err != nil {
+		t.Fatal(err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
 }
@@ -83,6 +92,8 @@ func TestParsePinnedKeyPKIX(t *testing.T) {
 		want  string
 	}{
 		{"ECDSA P-256 PUBLIC KEY", ecKey.Public(), ""},
+		{"ECDSA P-384 PUBLIC KEY", ecdsaCurvePKIXPEM(t, elliptic.P384()), ""},
+		{"ECDSA P-521 PUBLIC KEY", ecdsaCurvePKIXPEM(t, elliptic.P521()), ""},
 		{"Ed25519 PUBLIC KEY", edKey.Public(), ""},
 		{"RSA-2048 PUBLIC KEY", rsaKey.Public(), ""},
 		{"leading and trailing newline", "\n" + ecKey.Public() + "\n", ""},
@@ -93,8 +104,11 @@ func TestParsePinnedKeyPKIX(t *testing.T) {
 		{"certificate block", certPEM, `a block labelled "CERTIFICATE"`},
 		{"PEM header line inside block", strings.Replace(ecKey.Public(), "-----BEGIN PUBLIC KEY-----\n", "-----BEGIN PUBLIC KEY-----\nComment: x\n\n", 1), "blank or padded"},
 		{"blank edge on body line", provtest.BlankEdge(t, ecKey.Public(), "trailing"), "blank or padded"},
-		{"RSA key below 2048 bits", smallPKIXRSAPEM(t), "below 2048-bit minimum"},
-		{"unsupported or malformed SPKI", dsaPKIXPEM(t), "PKIX public key"},
+		{"RSA key below 2048 bits (1024)", rsaBitsPKIXPEM(t, 1024), "below 2048-bit minimum"},
+		{"RSA key at 2047-bit boundary", rsaBitsPKIXPEM(t, 2047), "below 2048-bit minimum"},
+		{"unsupported ECDSA curve P-224", ecdsaCurvePKIXPEM(t, elliptic.P224()), "unsupported ECDSA curve"},
+		{"unsupported key type X25519", x25519PKIXPEM(t), "unsupported public key type"},
+		{"malformed SPKI DER", string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x30, 0x03, 0x02, 0x01, 0x01}})), "PKIX public key"},
 		{"empty", "", "does not begin with an armor header line"},
 	}
 	for _, tc := range cases {

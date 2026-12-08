@@ -64,6 +64,14 @@ func TestIdentityValidate(t *testing.T) {
 	}
 }
 
+func (id Identity) match(leaf *x509.Certificate) (string, string, error) {
+	c, err := id.compile()
+	if err != nil {
+		return "", "", err
+	}
+	return c.match(leaf)
+}
+
 func TestIdentityMatch(t *testing.T) {
 	const (
 		subject = "nikolas.sepos@gmail.com"
@@ -223,15 +231,18 @@ func TestIdentityMatch(t *testing.T) {
 	})
 }
 
-// TestFullMatchInvalidPatternFailsClosed pins fullMatch's last-resort
-// arms directly: called with a regex or glob Validate would reject, it
-// answers false — never a panic, never a match.
+// TestFullMatchInvalidPatternFailsClosed pins compileAxis's validation:
+// called with a regex or glob Validate rejects, it returns an error and
+// never panics or matches.
 func TestFullMatchInvalidPatternFailsClosed(t *testing.T) {
-	if fullMatch("", "(", "", "anything") {
-		t.Fatal("fullMatch(invalid regex) = true, want false")
+	if _, err := compileAxis("Subject", "", "(", ""); err == nil {
+		t.Fatal("compileAxis(invalid regex) = nil, want error")
 	}
-	if fullMatch("", "", "[a", "anything") {
-		t.Fatal("fullMatch(invalid glob) = true, want false")
+	if _, err := compileAxis("Subject", "", `a\Q`, ""); err == nil {
+		t.Fatal(`compileAxis(unterminated \Q) = nil, want error`)
+	}
+	if _, err := compileAxis("Subject", "", "", "[a"); err == nil {
+		t.Fatal("compileAxis(invalid glob) = nil, want error")
 	}
 }
 
@@ -248,8 +259,8 @@ func TestIdentityValidateAcceptsExactlyWellFormedPolicies(t *testing.T) {
 		exact, regex, glob string
 		ok                 bool
 	}
-	validRe := rapid.SampledFrom([]string{`.+`, `https://.*`, `[a-z]+@example\.com`, `(a|b)c*`, `\d{3}`, `a{2,4}`})
-	invalidRe := rapid.SampledFrom([]string{`(`, `[`, `*`, `(?P<`, `a)\z|(?:`, `a(`, `+x`})
+	validRe := rapid.SampledFrom([]string{`.+`, `https://.*`, `[a-z]+@example\.com`, `(a|b)c*`, `\d{3}`, `a{2,4}`, `\Qa+b\E`})
+	invalidRe := rapid.SampledFrom([]string{`(`, `[`, `*`, `(?P<`, `a)\z|(?:`, `a(`, `+x`, `a\Q`, `\Qfoo`})
 	validGlob := rapid.SampledFrom([]string{`*`, `**`, `a/*`, `{a,b}`, `?x`, `*@example.com`, `https://github.com/acme/**`})
 	invalidGlob := rapid.SampledFrom([]string{`[a`, `{a`, `[!`, `{a,{b`})
 	exact := rapid.SampledFrom([]string{"a@b.com", "https://accounts.google.com", "x"})

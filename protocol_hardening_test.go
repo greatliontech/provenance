@@ -251,7 +251,7 @@ func TestCrossAuthorityIntermediateWindowEnforcement(t *testing.T) {
 		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtraExtensions: []pkix.Extension{{
-			Id:       oidExtKeyUsage,
+			Id:       oidExtKeyUsage(),
 			Critical: true,
 			Value:    tsaEKUVal,
 		}},
@@ -303,7 +303,7 @@ func TestCrossAuthorityIntermediateWindowEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyTimestamps([][]byte{tsr}, []byte("artifact"), tsaSmuggleTR); err == nil {
+	if _, err := verifyTimestamps(context.Background(), [][]byte{tsr}, []byte("artifact"), tsaSmuggleTR); err == nil {
 		t.Fatal("retired TSA intermediate smuggled via token certificates into root-only TSA verified")
 	}
 
@@ -351,7 +351,7 @@ func TestCrossAuthorityIntermediateWindowEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyTimestamps([][]byte{tsrRetiredLeaf}, []byte("artifact"), tsaLeafRotateTR); err == nil {
+	if _, err := verifyTimestamps(context.Background(), [][]byte{tsrRetiredLeaf}, []byte("artifact"), tsaLeafRotateTR); err == nil {
 		t.Fatal("retired TSA leaf verified via broader active sibling TSA intermediate entry")
 	}
 }
@@ -364,7 +364,7 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const workflowIdentity = "https://github.com/greatliontech/pb/.github/workflows/ci.yaml@refs/heads/main"
+	const workflowIdentity = "https://github.com/example/repo/.github/workflows/ci.yaml@refs/heads/main"
 	const ghIssuer = "https://token.actions.githubusercontent.com"
 
 	makeCustomLeaf := func(extraExts ...pkix.Extension) (*x509.Certificate, *ecdsa.PrivateKey) {
@@ -377,7 +377,7 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 			t.Fatal(err)
 		}
 		exts := []pkix.Extension{
-			{Id: oidFulcioIssuerV2, Value: issDER},
+			{Id: oidFulcioIssuerV2(), Value: issDER},
 		}
 		exts = append(exts, extraExts...)
 		tmpl := &x509.Certificate{
@@ -428,7 +428,7 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT, Value: asnList})
+		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT(), Value: asnList})
 		leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, vs.intermediate, &key.PublicKey, vs.interKey)
 		if err != nil {
 			t.Fatal(err)
@@ -460,7 +460,7 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 	t.Run("CT precertificate poison extension is rejected", func(t *testing.T) {
 		leaf, key := makeCustomLeaf(
 			marshalOtherNameSANExt(t, workflowIdentity, true),
-			pkix.Extension{Id: oidExtensionCTPoison, Critical: false, Value: []byte{0x05, 0x00}},
+			pkix.Extension{Id: oidExtensionCTPoison(), Critical: false, Value: []byte{0x05, 0x00}},
 		)
 		payload := minimalCommitPayload()
 		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
@@ -478,7 +478,7 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		leaf, key := makeCustomLeaf(pkix.Extension{Id: oidSubjectAltName, Critical: true, Value: dirName})
+		leaf, key := makeCustomLeaf(pkix.Extension{Id: oidSubjectAltName(), Critical: true, Value: dirName})
 		payload := minimalCommitPayload()
 		sig := detachedCMS(t, payload, []*x509.Certificate{leaf}, key)
 		obj := Object{Kind: Commit, Format: SHA1, Raw: joinCommitRaw(payload, sig, nil)}
@@ -513,11 +513,11 @@ func TestVerifyCriticalOtherNameSANAndPoisonRejection(t *testing.T) {
 		cloned := *leaf
 		var exts []pkix.Extension
 		for _, e := range leaf.Extensions {
-			if !e.Id.Equal(oidExtensionCTSCT) {
+			if !e.Id.Equal(oidExtensionCTSCT()) {
 				exts = append(exts, e)
 			}
 		}
-		exts = append(exts, pkix.Extension{Id: oidExtensionCTSCT, Value: asnList})
+		exts = append(exts, pkix.Extension{Id: oidExtensionCTSCT(), Value: asnList})
 		cloned.Extensions = exts
 		chains[0][0] = &cloned
 		if err := verifyEmbeddedSCTs(chains, 1, tr); err == nil {
@@ -631,7 +631,7 @@ func TestEd25519phAndRekorV2BodyEnforcement(t *testing.T) {
 			ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 			EmailAddresses: []string{testSubject},
 			ExtraExtensions: []pkix.Extension{
-				{Id: oidFulcioIssuerV2, Value: issDER},
+				{Id: oidFulcioIssuerV2(), Value: issDER},
 			},
 		}
 		baseDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, vs.intermediate, edPub, vs.interKey)
@@ -658,7 +658,7 @@ func TestEd25519phAndRekorV2BodyEnforcement(t *testing.T) {
 		sctList = binary.BigEndian.AppendUint16(sctList, uint16(len(rawSCT)))
 		sctList = append(sctList, rawSCT...)
 		asnSCT, _ := asn1.Marshal(sctList)
-		leafTmpl.ExtraExtensions = append(leafTmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT, Value: asnSCT})
+		leafTmpl.ExtraExtensions = append(leafTmpl.ExtraExtensions, pkix.Extension{Id: oidExtensionCTSCT(), Value: asnSCT})
 		edLeafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, vs.intermediate, edPub, vs.interKey)
 		if err != nil {
 			t.Fatal(err)
@@ -676,7 +676,7 @@ func TestEd25519phAndRekorV2BodyEnforcement(t *testing.T) {
 			KeyUsage:              x509.KeyUsageDigitalSignature,
 			BasicConstraintsValid: true,
 			ExtraExtensions: []pkix.Extension{{
-				Id:       oidExtKeyUsage,
+				Id:       oidExtKeyUsage(),
 				Critical: true,
 				Value:    tsaEKUVal,
 			}},
@@ -849,14 +849,14 @@ func TestCMSAlgorithmFamilyAndAttributeHardening(t *testing.T) {
 	validDER := signDetachedCMSDER(t, payload, []*x509.Certificate{leaf}, key, nil)
 
 	t.Run("SignatureAlgorithm OID mismatching signer key family fails closed", func(t *testing.T) {
-		for _, wrongOID := range []asn1.ObjectIdentifier{oidPubKeyEd25519, oidRSASHA256} {
+		for _, wrongOID := range []asn1.ObjectIdentifier{oidPubKeyEd25519(), oidRSASHA256()} {
 			sd, err := parseSignedData(validDER)
 			if err != nil {
 				t.Fatal(err)
 			}
 			sd.SignerInfos[0].SignatureAlgorithm = pkix.AlgorithmIdentifier{Algorithm: wrongOID}
 			mutDER := encodeSignedDataDER(t, sd)
-			if _, _, _, err := verifyCMS(mutDER, payload, true, oidData, nil); err == nil || !strings.Contains(err.Error(), "requires") {
+			if _, _, _, err := verifyCMS(mutDER, payload, true, oidData(), nil); err == nil || !strings.Contains(err.Error(), "requires") {
 				t.Fatalf("verifyCMS(wrong sigOID %v) = %v, want key-family error", wrongOID, err)
 			}
 		}
@@ -869,7 +869,7 @@ func TestCMSAlgorithmFamilyAndAttributeHardening(t *testing.T) {
 		}
 		sdDER := mustMarshalASN1(t, *sd)
 		badCI := mustMarshalASN1(t, cmsContentInfo{
-			ContentType: oidSignedData,
+			ContentType: oidSignedData(),
 			Content:     asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagOctetString, IsCompound: false, Bytes: sdDER},
 		})
 		if _, err := parseSignedData(badCI); err == nil || !strings.Contains(err.Error(), "parse CMS") {
@@ -878,7 +878,7 @@ func TestCMSAlgorithmFamilyAndAttributeHardening(t *testing.T) {
 	})
 
 	t.Run("malformed or duplicate SigningCertificateV2 signed attribute fails closed", func(t *testing.T) {
-		badAttr := makeCMSAttribute(t, oidAttrSigningCert, 42)
+		badAttr := makeCMSAttribute(t, oidAttrSigningCert(), 42)
 		if err := verifyESSCertIDv2([]cmsAttribute{badAttr}, leaf); err == nil {
 			t.Fatal("verifyESSCertIDv2(malformed SigningCertificateV2) = nil, want error")
 		}
@@ -897,7 +897,7 @@ func buildTestRFC3161TokenWithChain(t *testing.T, artifact []byte, genTime time.
 	t.Helper()
 	tsaLeaf := chain[0]
 	imprint := sha256.Sum256(artifact)
-	sha256Alg := pkix.AlgorithmIdentifier{Algorithm: oidDigestSHA256, Parameters: asn1.NullRawValue}
+	sha256Alg := pkix.AlgorithmIdentifier{Algorithm: oidDigestSHA256(), Parameters: asn1.NullRawValue}
 	tstInfo := struct {
 		Version        int
 		Policy         asn1.ObjectIdentifier
@@ -917,9 +917,9 @@ func buildTestRFC3161TokenWithChain(t *testing.T, artifact []byte, genTime time.
 	tstDigest := sha256.Sum256(tstBytes)
 	certHash := sha256.Sum256(tsaLeaf.Raw)
 	scv2 := essSigningCertificateV2{Certs: []essCertIDv2{{CertHash: certHash[:]}}}
-	a1 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrContentType, oidTSTInfo))
-	a2 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrMsgDigest, tstDigest[:]))
-	a3 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrSigningCert, scv2))
+	a1 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrContentType(), oidTSTInfo()))
+	a2 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrMsgDigest(), tstDigest[:]))
+	a3 := mustMarshalASN1(t, makeCMSAttribute(t, oidAttrSigningCert(), scv2))
 	attrs := append(append(a1, a2...), a3...)
 	setDER := mustMarshalASN1(t, asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: attrs})
 	saSum := sha256.Sum256(setDER)
@@ -935,7 +935,7 @@ func buildTestRFC3161TokenWithChain(t *testing.T, artifact []byte, genTime time.
 		Version:          3,
 		DigestAlgorithms: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: mustMarshalASN1(t, sha256Alg)},
 		EncapContentInfo: cmsEncapsulatedContentInfo{
-			EContentType: oidTSTInfo,
+			EContentType: oidTSTInfo(),
 			EContent:     asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: tstOctet},
 		},
 		Certificates: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: concatCertsDER(chain)},
@@ -944,7 +944,7 @@ func buildTestRFC3161TokenWithChain(t *testing.T, artifact []byte, genTime time.
 			SID:                asn1.RawValue{FullBytes: sidDER},
 			DigestAlgorithm:    sha256Alg,
 			SignedAttrs:        asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: attrs},
-			SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidECDSASHA256},
+			SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidECDSASHA256()},
 			Signature:          sigBytes,
 		}},
 	})

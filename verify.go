@@ -45,7 +45,8 @@ func Verify(ctx context.Context, obj Object, id Identity, tr *TrustedRoot, requi
 	if err := obj.validate(); err != nil {
 		return nil, err
 	}
-	if err := id.Validate(); err != nil {
+	cid, err := id.compile()
+	if err != nil {
 		return nil, err
 	}
 	if !tr.valid() {
@@ -59,7 +60,7 @@ func Verify(ctx context.Context, obj Object, id Identity, tr *TrustedRoot, requi
 	if err != nil {
 		return nil, err
 	}
-	subject, issuer, err := id.match(leaf)
+	subject, issuer, err := cid.match(leaf)
 	if err != nil {
 		return nil, err
 	}
@@ -68,16 +69,23 @@ func Verify(ctx context.Context, obj Object, id Identity, tr *TrustedRoot, requi
 }
 
 func verifySigstorePayload(ctx context.Context, payload, armoredSig []byte, tr *TrustedRoot, requireTransparency bool) (*x509.Certificate, *VerifiedIdentity, error) {
-	leaf, der, embeddedCerts, err := verifyCertChainBytes(payload, armoredSig, tr)
+	der, err := sigstoreSignature(armoredSig)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(tr.certificateAuthorities) == 0 {
+		return nil, nil, errors.New("provenance: trusted root has no Fulcio certificate authorities")
+	}
+	leaf, _, embeddedCerts, signedBytes, si, err := verifyCMSDetailed(der, payload, true, oidData(), nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("provenance: certificate chain: %w", err)
 	}
 	vi := &VerifiedIdentity{
 		CertFingerprint:   certFingerprint(leaf),
 		TrustedRootDigest: tr.digest,
 	}
 	if requireTransparency {
-		tlog, err := offlineRekorVerify(ctx, der, leaf, tr)
+		tlog, err := offlineRekorVerifyFromSignerInfo(ctx, signedBytes, si, leaf, tr)
 		if err != nil {
 			return nil, nil, fmt.Errorf("provenance: rekor inclusion (offline): %w", err)
 		}
@@ -87,43 +95,12 @@ func verifySigstorePayload(ctx context.Context, payload, armoredSig []byte, tr *
 		if err := judgeLeafAt(leaf, embeddedCerts, time.Unix(vi.RekorIntegratedTime, 0), tr); err != nil {
 			return nil, nil, err
 		}
+		return leaf, vi, nil
+	}
+	if err := tr.verifyFulcioChain(leaf, embeddedCerts); err != nil {
+		return nil, nil, err
 	}
 	return leaf, vi, nil
-}
-
-func verifyCertChain(ctx context.Context, obj Object, tr *TrustedRoot) (leaf *x509.Certificate, sig []byte, err error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-	}
-	payload, armored, err := splitSignature(obj)
-	if err != nil {
-		return nil, nil, err
-	}
-	leaf, der, _, err := verifyCertChainBytes(payload, armored, tr)
-	if err != nil {
-		return nil, nil, err
-	}
-	return leaf, der, nil
-}
-
-func verifyCertChainBytes(payload, armoredSig []byte, tr *TrustedRoot) (leaf *x509.Certificate, der []byte, embeddedCerts []*x509.Certificate, err error) {
-	der, err = sigstoreSignature(armoredSig)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if len(tr.certificateAuthorities) == 0 {
-		return nil, nil, nil, errors.New("provenance: trusted root has no Fulcio certificate authorities")
-	}
-	signer, _, certs, err := verifyCMS(der, payload, true, oidData, nil)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("provenance: certificate chain: %w", err)
-	}
-	if err := tr.verifyFulcioChain(signer, certs); err != nil {
-		return nil, nil, nil, err
-	}
-	return signer, der, certs, nil
 }
 
 func setRekor(vi *VerifiedIdentity, tlog *rekorLogEntry) error {
@@ -140,33 +117,21 @@ func certFingerprint(c *x509.Certificate) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func parseSignerInfo(der []byte, leaf *x509.Certificate) (message, siSig []byte, attrs []cmsAttribute, err error) {
-	si, err := parseCMS(der)
-	if err != nil {
-		return nil, nil, nil, err
+func offlineRekorVerifyFromSignerInfo(ctx context.Context, signedBytes []byte, si cmsSignerInfo, leaf *x509.Certificate, tr *TrustedRoot) (*rekorLogEntry, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
-	if _, err := si.findCertificate([]*x509.Certificate{leaf}); err != nil {
-		return nil, nil, nil, fmt.Errorf("provenance: signer certificate mismatch: %w", err)
-	}
-	message, _, err = si.marshaledSignedAttrs()
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("provenance: marshal signed attrs: %w", err)
-	}
-	return message, si.Signature, si.UnsignedAttrs, nil
-}
-
-func offlineRekorVerify(ctx context.Context, der []byte, leaf *x509.Certificate, tr *TrustedRoot) (*rekorLogEntry, error) {
-	message, siSig, attrs, err := parseSignerInfo(der, leaf)
+	e, err := entryFromAttrs(si.UnsignedAttrs)
 	if err != nil {
 		return nil, err
 	}
-	e, err := entryFromAttrs(attrs)
+	body, err := hashedRekordBodyUnchecked(signedBytes, si.Signature, leaf)
 	if err != nil {
 		return nil, err
 	}
-	if err := bindHashedRekordBody(ctx, e, message, siSig, leaf); err != nil {
-		return nil, err
-	}
+	e.CanonicalizedBody = body
 	if err := verifyEmbeddedTLogEntryOffline(e, tr); err != nil {
 		return nil, err
 	}

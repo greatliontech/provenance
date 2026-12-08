@@ -299,9 +299,12 @@ func armorBody(text []byte) ([]byte, error) {
 
 func linesAsWritten(text []byte) error {
 	inBody := false
+	seenChecksum := false
+	sawFooter := false
 	for i, line := range bytes.Split(text, []byte("\n")) {
 		if bytes.HasPrefix(line, []byte(armorEnd)) {
-			return nil
+			sawFooter = true
+			break
 		}
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		trimmed := bytes.TrimSpace(line)
@@ -314,9 +317,25 @@ func linesAsWritten(text []byte) error {
 			if !inBody && !bytes.Contains(line, []byte(":")) {
 				return fmt.Errorf("line %d of the armored block is no armor header line", i+1)
 			}
+		case len(line) == 0:
+			return fmt.Errorf("line %d of the armored block is blank", i+1)
 		case !bytes.Equal(line, trimmed):
 			return fmt.Errorf("line %d of the armored block has a blank edge", i+1)
+		case seenChecksum:
+			return fmt.Errorf("line %d of the armored block follows the armor checksum", i+1)
+		case len(line) == 5 && line[0] == '=':
+			dec, err := base64.RawStdEncoding.DecodeString(string(line[1:]))
+			if err != nil || len(dec) != 3 {
+				return fmt.Errorf("line %d of the armored block has a malformed armor checksum", i+1)
+			}
+			seenChecksum = true
 		}
+	}
+	if !sawFooter {
+		return errors.New("armored block has no footer line")
+	}
+	if !inBody {
+		return errors.New("armored block has no body")
 	}
 	return nil
 }
@@ -358,7 +377,7 @@ const sshRSAMinimumBits = 1024
 
 // ErrUnpinnedKey marks a signature the pinned keys do not vouch for
 // (REQ-verify-pinned-key, REQ-image-pinned-key).
-var ErrUnpinnedKey = errors.New("provenance: the signature is by no pinned key")
+const ErrUnpinnedKey Error = "provenance: the signature is by no pinned key"
 
 // VerifiedKey is the proven outcome of a pinned-key verification: the
 // kind and fingerprint of the pinned key that verified the signature,
@@ -443,6 +462,10 @@ func verifyImageBundlePinned(b SigstoreBundle, alg string, sum []byte, canonical
 	if err != nil {
 		return nil, err
 	}
+	return verifyImageBundlePinnedParsed(sb, alg, sum, canonicalDigest, keys)
+}
+
+func verifyImageBundlePinnedParsed(sb *sigstoreBundleJSON, alg string, sum []byte, canonicalDigest string, keys []PinnedKey) (*VerifiedKey, error) {
 	dssePayload, paeBytes, dsseSig, err := extractDSSEEnvelope(sb)
 	if err != nil {
 		return nil, err
@@ -493,8 +516,11 @@ func verifyImageEnvelopePinned(e SimpleSigningEnvelope, alg string, sum []byte, 
 		return nil, errors.New("provenance: key-signed simple-signing envelope requires payload and signature with no certificate or chain")
 	}
 	sig, err := base64.StdEncoding.DecodeString(e.Signature)
-	if err != nil || len(sig) == 0 {
-		return nil, fmt.Errorf("provenance: simple-signing envelope signature: %v", err)
+	if err != nil {
+		return nil, fmt.Errorf("provenance: simple-signing envelope signature: %w", err)
+	}
+	if len(sig) == 0 {
+		return nil, errors.New("provenance: simple-signing envelope signature is empty")
 	}
 	pinned, err := pinnedPKIXKeys(keys)
 	if err != nil {
@@ -563,34 +589,37 @@ func verifyOpenPGP(payload, sig []byte, keys []PinnedKey) (*VerifiedKey, error) 
 		}
 		return nil, fmt.Errorf("%w: OpenPGP signature by an unpinned key %016X", ErrUnpinnedKey, *pgpSig.IssuerKeyId)
 	}
-	var key *openpgp.Key
+	if err := noCriticalNotation(pgpSig); err != nil {
+		return nil, fmt.Errorf("provenance: OpenPGP signature does not verify against the pinned keys: %w", err)
+	}
+	var validityErr error
 	for i := range candidates {
 		h, err := pgpSig.PrepareVerify()
 		if err != nil {
 			return nil, fmt.Errorf("provenance: OpenPGP signature: %w", err)
 		}
 		h.Write(payload)
-		if candidates[i].PublicKey.VerifySignature(h, pgpSig) == nil {
-			key = &candidates[i]
-			break
+		if candidates[i].PublicKey.VerifySignature(h, pgpSig) != nil {
+			continue
 		}
-	}
-	if key == nil {
-		return nil, errors.New("provenance: OpenPGP signature does not verify against the pinned keys")
-	}
-	if err := noCriticalNotation(pgpSig); err != nil {
-		return nil, fmt.Errorf("provenance: OpenPGP signature does not verify against the pinned keys: %w", err)
-	}
-	if err := openPGPValidAt(key, pgpSig.CreationTime); err != nil {
-		return nil, fmt.Errorf("%w: OpenPGP signature by a pinned key not fit to sign at its time: %v", ErrUnpinnedKey, err)
-	}
-	fp := openPGPFingerprint(key.Entity.PrimaryKey)
-	for i := range pinned {
-		if pinned[i].fingerprint == fp {
-			return &VerifiedKey{Kind: OpenPGP, Fingerprint: pinned[i].fingerprint}, nil
+		if err := openPGPValidAt(&candidates[i], pgpSig.CreationTime); err != nil {
+			if validityErr == nil {
+				validityErr = err
+			}
+			continue
 		}
+		fp := openPGPFingerprint(candidates[i].Entity.PrimaryKey)
+		for j := range pinned {
+			if pinned[j].fingerprint == fp {
+				return &VerifiedKey{Kind: OpenPGP, Fingerprint: pinned[j].fingerprint}, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: OpenPGP signature by an unpinned key %s", ErrUnpinnedKey, fp)
 	}
-	return nil, fmt.Errorf("%w: OpenPGP signature by an unpinned key %s", ErrUnpinnedKey, fp)
+	if validityErr != nil {
+		return nil, fmt.Errorf("%w: OpenPGP signature by a pinned key not fit to sign at its time: %v", ErrUnpinnedKey, validityErr)
+	}
+	return nil, errors.New("provenance: OpenPGP signature does not verify against the pinned keys")
 }
 
 func openPGPValidAt(key *openpgp.Key, at time.Time) error {
@@ -598,6 +627,9 @@ func openPGPValidAt(key *openpgp.Key, at time.Time) error {
 	primarySig, primaryID := e.PrimarySelfSignature()
 	if primarySig == nil {
 		return errors.New("the key carries no self-signature")
+	}
+	if key.SelfSignature == nil {
+		return errors.New("the key carries no binding signature")
 	}
 	for _, s := range []*packet.Signature{primarySig, key.SelfSignature, key.SelfSignature.EmbeddedSignature} {
 		if err := noCriticalNotation(s); err != nil {
@@ -622,6 +654,9 @@ func openPGPValidAt(key *openpgp.Key, at time.Time) error {
 		}
 		if sigLapsedAt(key.SelfSignature, at) {
 			return errors.New("the signing subkey's binding had lapsed at the signature's time")
+		}
+		if sigLapsedAt(key.SelfSignature.EmbeddedSignature, at) {
+			return errors.New("the signing subkey's back-signature had lapsed at the signature's time")
 		}
 	}
 	if openPGPRevokedAt(e.Revocations, at) {
@@ -695,9 +730,15 @@ const (
 	sshNamespace = "git"
 )
 
-var sshHashes = map[string]func() hash.Hash{
-	"sha256": sha256.New,
-	"sha512": sha512.New,
+func newSSHHash(alg string) (hash.Hash, bool) {
+	switch alg {
+	case "sha256":
+		return sha256.New(), true
+	case "sha512":
+		return sha512.New(), true
+	default:
+		return nil, false
+	}
 }
 
 func verifySSH(payload, sig []byte, keys []PinnedKey) (*VerifiedKey, error) {
@@ -730,7 +771,7 @@ func verifySSH(payload, sig []byte, keys []PinnedKey) (*VerifiedKey, error) {
 	if env.Namespace != sshNamespace {
 		return nil, fmt.Errorf("provenance: SSH signature made in namespace %q, not git's", env.Namespace)
 	}
-	newHash, ok := sshHashes[env.HashAlg]
+	h, ok := newSSHHash(env.HashAlg)
 	if !ok {
 		return nil, fmt.Errorf("provenance: SSH signature envelope: hash algorithm %q", env.HashAlg)
 	}
@@ -759,7 +800,6 @@ func verifySSH(payload, sig []byte, keys []PinnedKey) (*VerifiedKey, error) {
 	if len(sshSig.Rest) != 0 && !sshFIDOKey(key.ssh.Type()) {
 		return nil, errors.New("provenance: SSH signature carries bytes after its blob")
 	}
-	h := newHash()
 	h.Write(payload)
 	blob := append([]byte(sshPreamble), ssh.Marshal(sshSignedBlob{
 		Namespace: env.Namespace,

@@ -51,5 +51,5 @@ func toAttributes(t *testing.T, tlog *testLogEntryAnon) ([]cmsAttribute, error) 
 	}
 	pb.CanonicalizedBody = nil
 	out := encodeTransparencyLogEntryProto(pb)
-	return []cmsAttribute{makeCMSAttribute(t, oidRekorTransparencyLogEntry, out)}, nil
+	return []cmsAttribute{makeCMSAttribute(t, oidRekorTransparencyLogEntry(), out)}, nil
 }

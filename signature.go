@@ -28,7 +28,7 @@ const (
 // ErrSignatureKind marks a signature or carrier of a kind other than
 // the one the verification takes: the artifact is signed, and in a
 // recognized shape, but this verifier does not read that kind.
-var ErrSignatureKind = errors.New("provenance: the signature is not of the kind this verification takes")
+const ErrSignatureKind Error = "provenance: the signature is not of the kind this verification takes"
 
 const (
 	armorBegin = "-----BEGIN "
@@ -41,10 +41,17 @@ const (
 	pkixKeyLabel  = "PUBLIC KEY"
 )
 
-var labelKinds = map[string]SignatureKind{
-	sigstoreLabel: Sigstore,
-	openPGPLabel:  OpenPGP,
-	sshLabel:      SSH,
+func signatureKindForLabel(label string) (SignatureKind, bool) {
+	switch label {
+	case sigstoreLabel:
+		return Sigstore, true
+	case openPGPLabel:
+		return OpenPGP, true
+	case sshLabel:
+		return SSH, true
+	default:
+		return "", false
+	}
 }
 
 // SignatureKindOf reports the kind of the object's signature at its
@@ -69,7 +76,7 @@ func signatureFrame(sig []byte) (SignatureKind, error) {
 	if err != nil {
 		return "", err
 	}
-	kind, ok := labelKinds[label]
+	kind, ok := signatureKindForLabel(label)
 	if !ok {
 		return "", fmt.Errorf("provenance: signature label %q names no signature kind", label)
 	}
@@ -98,7 +105,7 @@ func oneArmoredBlock(text []byte, label, what string) error {
 	}
 	footer := []byte(armorEnd + label + armorClose)
 	i := bytes.LastIndex(text, footer)
-	if i < 0 || text[i-1] != '\n' {
+	if i <= 0 || text[i-1] != '\n' {
 		return fmt.Errorf("provenance: %s has no armor footer line matching its header", what)
 	}
 	if len(bytes.Trim(text[i+len(footer):], asciiSpace)) != 0 {

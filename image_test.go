@@ -165,6 +165,7 @@ func TestVerifyImageSignedTime(t *testing.T) {
 	tr := s.TrustedRoot()
 	foreign := provtest.New(t)
 	at := time.Now().Truncate(time.Second)
+	tsaAt := at.Add(45 * time.Second)
 	cases := []struct {
 		name string
 		opts provtest.BundleOptions
@@ -172,7 +173,7 @@ func TestVerifyImageSignedTime(t *testing.T) {
 		want string
 	}{
 		{"v1 entry, no timestamp", provtest.BundleOptions{NoTimestamp: true, Entry: provtest.EntryOptions{IntegratedAt: at}}, true, ""},
-		{"v2 entry with timestamp", provtest.BundleOptions{NoPromise: true, Entry: provtest.EntryOptions{IntegratedAt: at}}, true, ""},
+		{"v2 entry with timestamp", provtest.BundleOptions{NoPromise: true, TimestampAt: tsaAt, Entry: provtest.EntryOptions{IntegratedAt: at}}, true, ""},
 		{"v2 entry without timestamp", provtest.BundleOptions{NoPromise: true, NoTimestamp: true}, false, "timestamp"},
 		{"timestamp without entry", provtest.BundleOptions{NoEntry: true}, false, "not one: not this carrier"},
 		{"foreign timestamp beside a v1 entry", provtest.BundleOptions{TimestampBy: foreign, Entry: provtest.EntryOptions{IntegratedAt: at}}, false, "no pinned authority"},
@@ -188,10 +189,10 @@ func TestVerifyImageSignedTime(t *testing.T) {
 					t.Fatalf("provenance.VerifyImage: %v", err)
 				}
 				if c.opts.NoPromise {
-					// The time is the timestamp's, not the unsigned
-					// integrated time the entry asserts.
-					if vi.RekorIntegratedTime == at.Unix() && time.Since(at) > 2*time.Second {
-						t.Fatalf("the unsigned integrated time %d recorded as the signed time", vi.RekorIntegratedTime)
+					// The time must come from the signed RFC 3161 timestamp,
+					// never the unsigned integrated time the entry asserts.
+					if vi.RekorIntegratedTime != tsaAt.Unix() {
+						t.Fatalf("signed time %d, want TSA timestamp %d (unsigned integrated time was %d)", vi.RekorIntegratedTime, tsaAt.Unix(), at.Unix())
 					}
 				} else if vi.RekorIntegratedTime != at.Unix() {
 					t.Fatalf("signed time %d, want the entry's %d", vi.RekorIntegratedTime, at.Unix())
@@ -556,8 +557,9 @@ func TestVerifyImageTimeSourceProperty(t *testing.T) {
 	foreign := provtest.New(t)
 	tr := s.TrustedRoot()
 	rapid.Check(t, func(rt *rapid.T) {
+		now := time.Now().Truncate(time.Second)
 		secOffset := rapid.IntRange(-45, 300).Draw(rt, "secOffset")
-		at := time.Now().Add(time.Duration(secOffset) * time.Second).Truncate(time.Second)
+		at := now.Add(time.Duration(secOffset) * time.Second)
 
 		switch rapid.IntRange(0, 4).Draw(rt, "shape") {
 		case 0: // Rekor v1 bundle without RFC 3161 timestamp => signed time is entry's integratedTime
@@ -569,14 +571,17 @@ func TestVerifyImageTimeSourceProperty(t *testing.T) {
 			if err != nil || vi.RekorIntegratedTime != at.Unix() {
 				t.Fatalf("v1 bundle signed time = (%+v, %v), want %d", vi, err, at.Unix())
 			}
-		case 1: // Rekor v2-style promise-less bundle WITH RFC 3161 timestamp => succeeds
+		case 1: // Rekor v2-style promise-less bundle WITH RFC 3161 timestamp => signed time is TSA genTime, not unsigned integratedTime
+			tsaOffset := rapid.IntRange(-45, 300).Filter(func(v int) bool { return v != secOffset }).Draw(rt, "tsaOffset")
+			tsaAt := now.Add(time.Duration(tsaOffset) * time.Second)
 			b := s.Bundle(t, imageDigest, imageIdentity, imageIssuer, provtest.BundleOptions{
-				NoPromise: true,
-				Entry:     provtest.EntryOptions{IntegratedAt: at},
+				NoPromise:   true,
+				TimestampAt: tsaAt,
+				Entry:       provtest.EntryOptions{IntegratedAt: at},
 			})
 			vi, err := provenance.VerifyImage(context.Background(), imageDigest, b, imagePolicy(), tr)
-			if err != nil || vi.RekorIntegratedTime <= 0 {
-				t.Fatalf("v2 bundle with timestamp failed: %+v, %v", vi, err)
+			if err != nil || vi.RekorIntegratedTime != tsaAt.Unix() {
+				t.Fatalf("v2 bundle with timestamp = (%+v, %v), want TSA time %d (entry time %d)", vi, err, tsaAt.Unix(), at.Unix())
 			}
 		case 2: // Rekor v2-style promise-less bundle WITHOUT RFC 3161 timestamp => fails closed
 			b := s.Bundle(t, imageDigest, imageIdentity, imageIssuer, provtest.BundleOptions{

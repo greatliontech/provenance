@@ -58,9 +58,9 @@ func TestCanonicalizeJSONVectors(t *testing.T) {
 			want: `{"s":"\u0000\b\t\n\f\r\u001f\"\\/<>&"}`,
 		},
 		{
-			name: "ES6 Number.prototype.toString(10) boundaries",
-			in:   `[0, -0, -0.0, 1e20, 1e21, 1e-6, 1e-7, -1e-7, 4.50, 2e-3, 333333333.33333329]`,
-			want: `[0,0,0,100000000000000000000,1e+21,0.000001,1e-7,-1e-7,4.5,0.002,333333333.3333333]`,
+			name: "ES6 Number.prototype.toString(10) boundaries and underflow",
+			in:   `[0, -0, -0.0, 1e-400, -1e-400, 1e20, 1e21, 1e-6, 1e-7, -1e-7, 4.50, 2e-3, 333333333.33333329]`,
+			want: `[0,0,0,0,0,100000000000000000000,1e+21,0.000001,1e-7,-1e-7,4.5,0.002,333333333.3333333]`,
 		},
 		{
 			name: "IEEE-754 2^53 safe-integer boundary",

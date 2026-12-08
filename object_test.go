@@ -330,13 +330,13 @@ func TestSplitSignatureRoundTripsRawBytes(t *testing.T) {
 			// The block anywhere among the headers, the first line
 			// included: git inserts at the header end, and reads it
 			// wherever it stands.
-			raw := signedCommit(payload, signatureHeaders[format], sig, rapid.IntRange(0, len(starts)-1).Draw(rt, "at"))
+			raw := signedCommit(payload, signatureHeader(format), sig, rapid.IntRange(0, len(starts)-1).Draw(rt, "at"))
 			if rapid.Bool().Draw(rt, "dual") {
 				// The alternate form's block, anywhere among the headers
 				// — beside the selected one included — is cut out of the
 				// payload and never selected.
 				starts = headerLineStarts(raw)
-				raw = signedCommit(raw, signatureHeaders[other], signature("-----BEGIN SIGNED MESSAGE-----"), rapid.IntRange(0, len(starts)-1).Draw(rt, "otherAt"))
+				raw = signedCommit(raw, signatureHeader(other), signature("-----BEGIN SIGNED MESSAGE-----"), rapid.IntRange(0, len(starts)-1).Draw(rt, "otherAt"))
 			}
 			gotPayload, gotSig, err := splitSignature(Object{Commit, format, raw})
 			if err != nil {
@@ -375,7 +375,7 @@ func TestSplitSignatureRoundTripsRawBytes(t *testing.T) {
 			// An alternate-form header block anywhere among the headers
 			// is cut out of the payload and never selected.
 			starts := headerLineStarts(raw)
-			raw = signedCommit(raw, signatureHeaders[rapid.SampledFrom([]ObjectFormat{SHA1, SHA256}).Draw(rt, "alternateForm")],
+			raw = signedCommit(raw, signatureHeader(rapid.SampledFrom([]ObjectFormat{SHA1, SHA256}).Draw(rt, "alternateForm")),
 				signature("-----BEGIN SIGNED MESSAGE-----"), rapid.IntRange(0, len(starts)-1).Draw(rt, "alternateAt"))
 		}
 		gotPayload, gotSig, err := splitSignature(Object{Tag, format, raw})

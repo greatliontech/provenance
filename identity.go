@@ -12,12 +12,10 @@ import (
 	"github.com/greatliontech/glob"
 )
 
-var (
-	oidFulcioIssuerV1  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 1}
-	oidFulcioOtherName = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 7}
-	oidFulcioIssuerV2  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 8}
-	oidSubjectAltName  = asn1.ObjectIdentifier{2, 5, 29, 17}
-)
+func oidFulcioIssuerV1() asn1.ObjectIdentifier  { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 1} }
+func oidFulcioOtherName() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 7} }
+func oidFulcioIssuerV2() asn1.ObjectIdentifier  { return asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 8} }
+func oidSubjectAltName() asn1.ObjectIdentifier  { return asn1.ObjectIdentifier{2, 5, 29, 17} }
 
 type fulcioOtherName struct {
 	ID    asn1.ObjectIdentifier
@@ -27,7 +25,7 @@ type fulcioOtherName struct {
 // Identity is the caller's statement of who may sign
 // (REQ-verify-identity-match): each axis carries exactly one pattern
 // kind — an exact string, a full-match regular expression, or a
-// full-input glob (`/`-separated component semantics; the
+// full-input glob (`/`-separated component semantics, using the
 // greatliontech/glob pattern language).
 type Identity struct {
 	Issuer       string // exact OIDC issuer   (xor the other Issuer kinds)
@@ -44,20 +42,51 @@ type Identity struct {
 // accept, as opposed to invalid or unverifiable evidence. Callers whose
 // own policy tolerates unsigned subjects classify on it: an unaccepted
 // signer is a non-acceptance, not proof of tampering.
-var ErrIdentityMismatch = errors.New("provenance: certificate identity does not match policy")
+const ErrIdentityMismatch Error = "provenance: certificate identity does not match policy"
+
+type axisMatcher struct {
+	exact string
+	re    *regexp.Regexp
+	glb   *glob.Pattern
+}
+
+func (m axisMatcher) match(value string) bool {
+	if m.re != nil {
+		return m.re.MatchString(value)
+	}
+	if m.glb != nil {
+		return m.glb.Match(value)
+	}
+	return value == m.exact
+}
+
+type compiledIdentity struct {
+	issuer  axisMatcher
+	subject axisMatcher
+}
 
 // Validate enforces the policy shape (REQ-verify-policy-shape). A
 // policy naming none or several of an axis's pattern kinds is ambiguous
 // intent and is rejected up front: an unusable policy must never
 // silently pass a subject.
 func (id Identity) Validate() error {
-	if err := validateAxis("Issuer", id.Issuer, id.IssuerRegex, id.IssuerGlob); err != nil {
-		return err
-	}
-	return validateAxis("Subject", id.Subject, id.SubjectRegex, id.SubjectGlob)
+	_, err := id.compile()
+	return err
 }
 
-func validateAxis(axis, exact, pat, glb string) error {
+func (id Identity) compile() (compiledIdentity, error) {
+	iss, err := compileAxis("Issuer", id.Issuer, id.IssuerRegex, id.IssuerGlob)
+	if err != nil {
+		return compiledIdentity{}, err
+	}
+	subj, err := compileAxis("Subject", id.Subject, id.SubjectRegex, id.SubjectGlob)
+	if err != nil {
+		return compiledIdentity{}, err
+	}
+	return compiledIdentity{issuer: iss, subject: subj}, nil
+}
+
+func compileAxis(axis, exact, pat, glb string) (axisMatcher, error) {
 	n := 0
 	for _, s := range []string{exact, pat, glb} {
 		if s != "" {
@@ -66,63 +95,49 @@ func validateAxis(axis, exact, pat, glb string) error {
 	}
 	switch {
 	case n == 0:
-		return fmt.Errorf("provenance: identity policy: one of %s, %[1]sRegex, or %[1]sGlob is required", axis)
+		return axisMatcher{}, fmt.Errorf("provenance: identity policy: one of %s, %[1]sRegex, or %[1]sGlob is required", axis)
 	case n > 1:
-		return fmt.Errorf("provenance: identity policy: %s, %[1]sRegex, and %[1]sGlob are mutually exclusive", axis)
+		return axisMatcher{}, fmt.Errorf("provenance: identity policy: %s, %[1]sRegex, and %[1]sGlob are mutually exclusive", axis)
 	}
-	// Compile the BARE pattern. This is deliberately not the anchored
-	// form fullMatch uses: bare compilation is precisely what rejects a
-	// pattern whose parentheses would escape fullMatch's `\A(?:…)\z`
-	// wrapper. Any pattern that could break out of the wrapper group has
-	// unbalanced parens and fails to compile bare here; any pattern
-	// valid bare has balanced parens, so `(?:P)` encloses exactly P and
-	// `\A(?:P)\z` stays a true full match.
+	// Compile the BARE pattern first, then the anchored `\A(?:…)\z` form.
+	// Bare compilation rejects patterns whose unbalanced parentheses would
+	// break out of the wrapper group, while anchored compilation rejects
+	// patterns such as an unterminated `\Q` that would swallow the closing
+	// `)\z` of the wrapper and fail silently at match time.
 	if pat != "" {
 		if _, err := regexp.Compile(pat); err != nil {
-			return fmt.Errorf("provenance: identity policy: invalid %sRegex: %w", axis, err)
+			return axisMatcher{}, fmt.Errorf("provenance: identity policy: invalid %sRegex: %w", axis, err)
 		}
-	}
-	if glb != "" {
-		if _, err := glob.Compile(glb); err != nil {
-			return fmt.Errorf("provenance: identity policy: invalid %sGlob: %w", axis, err)
-		}
-	}
-	return nil
-}
-
-// fullMatch reports whether value matches the axis's one set pattern
-// kind. Every kind spans the entire value: a substring match on an
-// identity is a policy bypass (REQ-verify-identity-match).
-func fullMatch(exact, pat, glb, value string) bool {
-	if exact != "" {
-		return value == exact
-	}
-	if pat != "" {
 		re, err := regexp.Compile(`\A(?:` + pat + `)\z`)
 		if err != nil {
-			return false
+			return axisMatcher{}, fmt.Errorf("provenance: identity policy: invalid %sRegex: %w", axis, err)
 		}
-		return re.MatchString(value)
+		return axisMatcher{re: re}, nil
 	}
-	p, err := glob.Compile(glb)
-	if err != nil {
-		return false
+	if glb != "" {
+		p, err := glob.Compile(glb)
+		if err != nil {
+			return axisMatcher{}, fmt.Errorf("provenance: identity policy: invalid %sGlob: %w", axis, err)
+		}
+		return axisMatcher{glb: p}, nil
 	}
-	return p.Match(value)
+	return axisMatcher{exact: exact}, nil
 }
 
 func parseFulcioIssuer(exts []pkix.Extension) (string, error) {
 	var v1, v2 string
 	hasV1, hasV2 := false, false
+	oidV1 := oidFulcioIssuerV1()
+	oidV2 := oidFulcioIssuerV2()
 	for _, e := range exts {
 		switch {
-		case e.Id.Equal(oidFulcioIssuerV1):
+		case e.Id.Equal(oidV1):
 			if hasV1 {
 				return "", errors.New("duplicate Fulcio v1 issuer extension")
 			}
 			hasV1 = true
 			v1 = string(e.Value)
-		case e.Id.Equal(oidFulcioIssuerV2):
+		case e.Id.Equal(oidV2):
 			if hasV2 {
 				return "", errors.New("duplicate Fulcio v2 issuer extension")
 			}
@@ -149,8 +164,10 @@ func parseFulcioIssuer(exts []pkix.Extension) (string, error) {
 
 func unmarshalOtherNameSANs(exts []pkix.Extension) ([]string, error) {
 	var out []string
+	oidSAN := oidSubjectAltName()
+	oidOther := oidFulcioOtherName()
 	for _, e := range exts {
-		if !e.Id.Equal(oidSubjectAltName) {
+		if !e.Id.Equal(oidSAN) {
 			continue
 		}
 		var seq asn1.RawValue
@@ -173,7 +190,7 @@ func unmarshalOtherNameSANs(exts []pkix.Extension) ([]string, error) {
 			if err != nil || len(r) != 0 {
 				return nil, errors.New("malformed OtherName SAN")
 			}
-			if !on.ID.Equal(oidFulcioOtherName) {
+			if !on.ID.Equal(oidOther) {
 				return nil, fmt.Errorf("unexpected OtherName OID %v", on.ID)
 			}
 			out = append(out, on.Value)
@@ -193,16 +210,18 @@ func prepareFulcioLeafForVerify(leaf *x509.Certificate) (*x509.Certificate, erro
 	if leaf == nil {
 		return nil, errors.New("nil leaf certificate")
 	}
+	oidPoison := oidExtensionCTPoison()
 	for _, ext := range leaf.Extensions {
-		if ext.Id.Equal(oidExtensionCTPoison) {
+		if ext.Id.Equal(oidPoison) {
 			return nil, errors.New("certificate carries CT precertificate poison extension")
 		}
 	}
-	if !slices.ContainsFunc(leaf.UnhandledCriticalExtensions, oidSubjectAltName.Equal) {
+	oidSAN := oidSubjectAltName()
+	if !slices.ContainsFunc(leaf.UnhandledCriticalExtensions, oidSAN.Equal) {
 		return leaf, nil
 	}
 	for _, ext := range leaf.Extensions {
-		if !ext.Id.Equal(oidSubjectAltName) {
+		if !ext.Id.Equal(oidSAN) {
 			continue
 		}
 		var seq asn1.RawValue
@@ -237,7 +256,7 @@ func prepareFulcioLeafForVerify(leaf *x509.Certificate) (*x509.Certificate, erro
 	cloned := *leaf
 	filtered := make([]asn1.ObjectIdentifier, 0, len(leaf.UnhandledCriticalExtensions))
 	for _, oid := range leaf.UnhandledCriticalExtensions {
-		if !oid.Equal(oidSubjectAltName) {
+		if !oid.Equal(oidSAN) {
 			filtered = append(filtered, oid)
 		}
 	}
@@ -272,25 +291,25 @@ func certIdentity(leaf *x509.Certificate) (issuer string, subjects []string, err
 	return iss, sans, nil
 }
 
-// match verifies a leaf certificate satisfies the policy. Fail-closed:
-// any extraction failure, an empty issuer, or no SAN matching is a
-// rejection. The matched subject is returned so consumers can record
-// the concrete identity that was verified.
-func (id Identity) match(leaf *x509.Certificate) (matchedSubject, issuer string, err error) {
-	iss, subjects, err := certIdentity(leaf)
-	if err != nil {
-		return "", "", err
-	}
+func (c compiledIdentity) matchExtracted(iss string, subjects []string) (matchedSubject, issuer string, err error) {
 	if iss == "" {
 		return "", "", errors.New("provenance: certificate has no OIDC issuer extension")
 	}
-	if !fullMatch(id.Issuer, id.IssuerRegex, id.IssuerGlob, iss) {
+	if !c.issuer.match(iss) {
 		return "", "", fmt.Errorf("%w: certificate issuer %q", ErrIdentityMismatch, iss)
 	}
 	for _, s := range subjects {
-		if s != "" && fullMatch(id.Subject, id.SubjectRegex, id.SubjectGlob, s) {
+		if s != "" && c.subject.match(s) {
 			return s, iss, nil
 		}
 	}
 	return "", "", fmt.Errorf("%w: no certificate SAN %v matches", ErrIdentityMismatch, subjects)
+}
+
+func (c compiledIdentity) match(leaf *x509.Certificate) (matchedSubject, issuer string, err error) {
+	iss, subjects, err := certIdentity(leaf)
+	if err != nil {
+		return "", "", err
+	}
+	return c.matchExtracted(iss, subjects)
 }
